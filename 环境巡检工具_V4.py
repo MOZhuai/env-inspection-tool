@@ -36,3 +36,148 @@ APP_TAG = "V4"
 DEFAULT_XLSX_NAME = "待巡检环境信息.xlsx"
 DEFAULT_JOBS = 64          # 并发巡检的任务数：88 台设备实测 40~50 秒完成
 
+# ---------------------------------------------------------------- 状态定义
+STATUS_META = {
+    "PASS":  {"label": "正常",   "fg": "#0f6b36", "bg": "#e8f6ed", "dot": "#2e9e5b"},
+    "FAIL":  {"label": "异常",   "fg": "#b42318", "bg": "#fdecea", "dot": "#d92d20"},
+    "WARN":  {"label": "警告",   "fg": "#8a5300", "bg": "#fff6e2", "dot": "#e0a300"},
+    "SKIP":  {"label": "未检查", "fg": "#5b6470", "bg": "#f2f4f7", "dot": "#98a2b3"},
+    "ERROR": {"label": "失败",   "fg": "#b42318", "bg": "#fdecea", "dot": "#d92d20"},
+}
+
+PLANE_ORDER = ["通用信息", "UBC平面", "1825平面", "UboE平面"]
+
+# 参数面组网类型 -> (平面名, 检查项, 展示名)
+PLANE_INFO = {
+    "1825": ("1825平面", "1825网卡", "1825"),
+    "uboe": ("UboE平面", "Uboe网卡", "UboE"),
+}
+PARAM_PLANE_NAMES = ("1825平面", "UboE平面")
+GIDS_EXPECT_UP = 16          # 1825：8 个 RDMA 端口 × 2 个 GID
+GIDS_NETDEV_RE = re.compile(r"^ens[0-3]f[0-1]$")
+OPTICAL_LANE_LINES = 12      # UboE：每个 NPU 的 optical_id 4 应有 12 行（Bias/TxPower/RxPower × 4 lane）
+
+RULE_INFO = {
+    ("通用信息", "HDK版本"): (
+        "npu-smi info -t board -i 0",
+        "取回显中的 Software Version 与 Firmware Version，分别作为驱动版本和固件版本号。"),
+    ("通用信息", "NPU告警"): (
+        "for i in $(seq 0 7); do npu-smi info -t health -i $i; done",
+        "遍历全部 NPU 卡查询 Health Status，全部为 OK 上报正常，否则上报故障卡与错误码。"),
+    ("通用信息", "rootinfo"): (
+        "cat /etc/hccl_rootinfo.json；mindcluster-tools rootinfo --output hccl_rootinfo.json --max_level 2",
+        "对比 /etc/hccl_rootinfo.json 与命令生成文件，需完全一致，不一致上报异常。"),
+    ("通用信息", "版本一致性"): (
+        "-", "附加提示：多台同型号设备的驱动/固件版本应保持一致。"),
+    ("UBC平面", "1213版本"): (
+        "display startup",
+        "取 Startup system software 为版本号；Configured / Startup / Next startup 三处版本需一致。"),
+    ("UBC平面", "CRC误码率"): (
+        "reset interface counters；display interface brief",
+        "先清零端口计数再查询，interface 的 inErrors 值 > 8 视为 CRC 误码率过高，统计端口名。"),
+    ("UBC平面", "是否有降lane"): (
+        "display interface info",
+        "在线端口的 running-lane-num 与 real-lane-num 不相等即视为降 lane，统计端口名。"),
+    ("UBC平面", "是否有端口down"): (
+        "display interface brief",
+        "除基线端口 400GUB1/17/9、400GUB1/18/9、MEth0/0/1 外，Protocol 为 down 的端口均视为异常。"),
+    ("1825平面", "1825网卡"): (
+        "hiroce5 gids",
+        "net_dev 列每行应为 ens0f0～ens3f1（规则 $i=1-3、$j=0-1，实际存在 ens0* 网口，故按 0-3 判定）；"
+        "link 列每行应为 up，且 up 数量等于 16（8 个 RDMA 端口 × 2 个 GID）。任一项不满足即异常。"),
+    ("UboE平面", "Uboe网卡"): (
+        "for i in 0 1 2 3 4 5 6 7; do hccn_tool -g -optical -i $i -optical_id 4 "
+        "| grep \"Bias Lane\" -A8 | awk -F'|' '{print $10}'; done",
+        "对 0~7 号 NPU 各查一次光模块，每条命令回显的状态列（第 10 列）应全部为 Normal，共 12 个 Normal"
+        "（Bias / TxPower / RxPower × 4 lane）；数量不等于 12 即检查失败。"),
+}
+
+# 总览矩阵列（顺序即展示顺序）：(平面, 检查项, 类型)
+# 类型 version = 直接展示版本号；status = 展示 OK / NOK；plane = 参数面（按组网类型展示 1825 / UboE 结果）
+OVERVIEW_COLUMNS = [
+    ("通用信息", "HDK版本", "version"),
+    ("通用信息", "NPU告警", "status"),
+    ("通用信息", "rootinfo", "status"),
+    ("UBC平面", "1213版本", "version"),
+    ("UBC平面", "CRC误码率", "status"),
+    ("UBC平面", "是否有降lane", "status"),
+    ("UBC平面", "是否有端口down", "status"),
+    ("参数面", "参数面平台检查", "plane"),
+]
+
+BASELINE_DOWN = {"400gub1/17/9", "400gub1/18/9", "meth0/0/1"}
+CRC_THRESHOLD = 8
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]")
+
+
+# ---------------------------------------------------------------- 数据结构
+@dataclass
+class Env:
+    name: str
+    os_ip: str = ""
+    os_user: str = ""
+    os_pwd: str = ""
+    sw_ip: str = ""
+    sw_user: str = ""
+    sw_pwd: str = ""
+    plane: str = ""          # 参数面组网类型：1825 / uboe（空 = 环境信息未填写）
+
+    def plane_title(self) -> str:
+        return PLANE_INFO.get(self.plane, ("", "", ""))[2]
+
+
+@dataclass
+class Record:
+    device: str
+    plane: str
+    item: str
+    status: str
+    summary: str = ""
+    detail: str = ""
+    raw: str = ""
+    cmd: str = ""
+    secs: float = 0.0
+    os_ip: str = ""
+    sw_ip: str = ""
+    value: str = ""          # 总览矩阵直接展示的值（版本号等）
+
+    def rule_desc(self) -> str:
+        return RULE_INFO.get((self.plane, self.item), ("", ""))[1]
+
+
+@dataclass
+class Options:
+    reset_counters: bool = True
+    connect_timeout: int = 15
+    cmd_timeout: int = 40
+    total_timeout: int = 300
+    deadline: float = 0.0
+    jobs: int = DEFAULT_JOBS
+
+
+class CmdTimeout(Exception):
+    """单条命令硬超时（后台线程被放弃，保证整体巡检时间可控）"""
+
+
+def short_err(e: BaseException) -> str:
+    if isinstance(e, CmdTimeout):
+        return str(e) or "命令执行超时"
+    if isinstance(e, socket.timeout) or isinstance(e, TimeoutError):
+        return "连接超时"
+    try:
+        import paramiko
+        if isinstance(e, paramiko.AuthenticationException):
+            return "认证失败（用户名或密码错误）"
+        if isinstance(e, paramiko.SSHException):
+            return "SSH 协议错误：%s" % str(e)
+    except Exception:
+        pass
+    s = re.sub(r"\s+", " ", str(e) or e.__class__.__name__).strip()
+    return s[:180]
+
+
+def clean_text(s: str) -> str:
+    s = ANSI_RE.sub("", s)
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
