@@ -181,3 +181,131 @@ def clean_text(s: str) -> str:
     return s.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# ---------------------------------------------------------------- 解析器
+def parse_board(text: str):
+    sw = re.search(r"Software Version\s*:\s*(\S+)", text)
+    fw = re.search(r"Firmware Version\s*:\s*(\S+)", text)
+    chip = re.search(r"Chip Name\s*:\s*(\S+)", text)
+    return (sw.group(1) if sw else "", fw.group(1) if fw else "",
+            chip.group(1) if chip else "")
+
+
+def parse_health(text: str):
+    cards = []
+    for block in re.split(r"(?=NPU ID\s*:)", text):
+        m_id = re.search(r"NPU ID\s*:\s*(\d+)", block)
+        if not m_id:
+            continue
+        m_st = re.search(r"Health Status\s*:\s*(\S+)", block)
+        m_code = re.search(r"Error Code\s*:\s*(\S+)", block)
+        m_info = re.search(r"Error Information\s*:\s*(.+)", block)
+        cards.append({
+            "id": int(m_id.group(1)),
+            "status": (m_st.group(1) if m_st else "UNKNOWN"),
+            "code": (m_code.group(1) if m_code else ""),
+            "info": (m_info.group(1).strip() if m_info else ""),
+        })
+    return cards
+
+
+def parse_dis_st(text: str):
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(Configured startup system software|Next startup system software|"
+                     r"Startup system software)\s*:\s*(\S+)", line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def norm_ver(v: str) -> str:
+    v = v.strip()
+    if "/" in v:
+        v = v.rsplit("/", 1)[-1]
+    if v.lower().endswith(".cc"):
+        v = v[:-3]
+    return v
+
+
+def _is_ifname(tok: str) -> bool:
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9\-\./:_]{1,40}$", tok):
+        return False
+    return any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok)
+
+
+def parse_int_brief(text: str):
+    """返回 [(ifname, phy, protocol, in_errors, out_errors)]"""
+    rows = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("Interface") or s.startswith("PHY:"):
+            continue
+        if s.startswith("*") or s.startswith("^") or s.startswith("("):
+            continue
+        tok = s.split()
+        if len(tok) < 6:
+            continue
+        if not _is_ifname(tok[0]):
+            continue
+        proto = tok[2].lower()
+        try:
+            inerr = int(tok[5])
+        except (ValueError, IndexError):
+            inerr = None
+        try:
+            outerr = int(tok[6]) if len(tok) > 6 else None
+        except (ValueError, IndexError):
+            outerr = None
+        rows.append((tok[0], tok[1].lower(), proto, inerr, outerr))
+    return rows
+
+
+def parse_int_info(text: str):
+    rows = []
+    for line in text.splitlines():
+        tok = line.split()
+        if len(tok) != 3:
+            continue
+        if not tok[1].isdigit() or not tok[2].isdigit():
+            continue
+        if not _is_ifname(tok[0]):
+            continue
+        rows.append((tok[0], int(tok[1]), int(tok[2])))
+    return rows
+
+
+def json_diff(a, b, path="", out=None, limit=5):
+    if out is None:
+        out = []
+    if len(out) >= limit:
+        return out
+    if type(a) is not type(b) and not (isinstance(a, (int, float)) and isinstance(b, (int, float))):
+        out.append(f"{path or '/'}：类型不同（{type(a).__name__} / {type(b).__name__}）")
+        return out
+    if isinstance(a, dict):
+        for k in a.keys() - b.keys():
+            out.append(f"{path}/{k}：生成文件中缺失")
+            if len(out) >= limit:
+                return out
+        for k in b.keys() - a.keys():
+            out.append(f"{path}/{k}：生成文件多出该项")
+            if len(out) >= limit:
+                return out
+        for k in a:
+            if k in b:
+                json_diff(a[k], b[k], f"{path}/{k}", out, limit)
+                if len(out) >= limit:
+                    return out
+    elif isinstance(a, list):
+        if len(a) != len(b):
+            out.append(f"{path or '/'}：数组长度不同（{len(a)} / {len(b)}）")
+        for i in range(min(len(a), len(b))):
+            json_diff(a[i], b[i], f"{path}[{i}]", out, limit)
+            if len(out) >= limit:
+                return out
+    else:
+        if a != b:
+            out.append(f"{path or '/'}：{a!r} ≠ {b!r}")
+    return out
+
+
