@@ -309,3 +309,152 @@ def json_diff(a, b, path="", out=None, limit=5):
     return out
 
 
+# ---------------------------------------------------------------- SSH 会话
+class OSSession:
+    def __init__(self, host, user, pwd, timeout):
+        import paramiko
+        self.client = paramiko.SSHClient()
+        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        self.client.connect(host, 22, user, pwd, timeout=timeout, banner_timeout=timeout,
+                            auth_timeout=timeout, look_for_keys=False, allow_agent=False)
+
+    def exec(self, cmd, timeout=40):
+        stdin, stdout, stderr = self.client.exec_command(cmd, timeout=timeout)
+        out = stdout.read().decode("utf-8", "ignore")
+        err = stderr.read().decode("utf-8", "ignore")
+        rc = stdout.channel.recv_exit_status()
+        return rc, out + (("\n" + err) if err.strip() else "")
+
+    def exec_cap(self, cmd, cap, timeout=None):
+        """带整体硬超时的执行：超过 cap 秒直接放弃，返回超时异常（避免个别卡死拖慢整批）"""
+        box = {}
+
+        def _run():
+            try:
+                box["v"] = self.exec(cmd, timeout or cap)
+            except BaseException as e:      # noqa: BLE001
+                box["e"] = e
+
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+        th.join(cap)
+        if th.is_alive():
+            raise CmdTimeout(f"命令执行超过 {cap:.0f}s 未返回")
+        if "e" in box:
+            raise box["e"]
+        return box["v"]
+
+    def close(self):
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+    def exec_many(self, cmds, cap):
+        """并发执行多条命令（每条一个通道），返回与 cmds 等长列表，失败项为 None。
+
+        用于把「8 张卡的 npu-smi 查询」从串行 8 次压成并发 1 次，
+        个别卡响应慢时不会把整项检查拖到几十秒。
+        """
+        res = [None] * len(cmds)
+
+        def one(i, c):
+            try:
+                _rc, txt = self.exec_cap(c, cap)
+                res[i] = txt
+            except BaseException:            # noqa: BLE001
+                res[i] = None
+
+        ths = [threading.Thread(target=one, args=(i, c), daemon=True)
+               for i, c in enumerate(cmds)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(cap + 2)
+        return res
+
+
+class SwitchSession:
+    def __init__(self, host, user, pwd, timeout):
+        import paramiko
+        self.client = paramiko.SSHClient()
+        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        self.client.connect(host, 22, user, pwd, timeout=timeout, banner_timeout=timeout,
+                            auth_timeout=timeout, look_for_keys=False, allow_agent=False)
+        self.chan = self.client.invoke_shell(term="vt100", width=512, height=200)
+        self.chan.settimeout(0.5)
+        banner = clean_text(self._read(3.5, settle=0.5))
+        m = re.search(r"([<\[][A-Za-z0-9_\-\./:]{1,60}[>\]])", banner)
+        if not m:
+            raise RuntimeError("无法识别设备提示符，返回内容：%s" % banner[-120:].replace("\n", " "))
+        self.prompt = m.group(1)
+        self.run("screen-length 0 temporary", timeout=15)
+
+    def _read(self, timeout, settle=0.35):
+        buf = ""
+        end = time.time() + timeout
+        idle = time.time() + settle
+        while time.time() < end:
+            try:
+                d = self.chan.recv(65536)
+                if not d:
+                    break
+                buf += d.decode("utf-8", "ignore")
+                idle = time.time() + settle
+                if "[Y/N]" in buf:
+                    self.chan.send("Y\n")
+                    buf = buf.replace("[Y/N]", "[Y/N] ")
+                if "---- More ----" in buf:
+                    self.chan.send(" ")
+                    buf = buf.replace("---- More ----", "")
+            except socket.timeout:
+                pass
+            prompt = getattr(self, "prompt", None)
+            if prompt and time.time() > idle and clean_text(buf).rstrip().endswith(prompt):
+                break
+        return buf
+
+    def run(self, cmd, timeout=40):
+        self.chan.send(cmd + "\n")
+        text = clean_text(self._read(timeout))
+        idx = text.find(cmd)
+        if idx != -1:
+            nl = text.find("\n", idx)
+            if nl != -1:
+                text = text[nl + 1:]
+        text = text.rstrip()
+        if text.endswith(self.prompt):
+            text = text[:-len(self.prompt)]
+        text = re.sub(r"(?m)^\s*<[^>\n]{1,60}>\s*", "", text)
+        return text.strip("\n")
+
+    def close(self):
+        try:
+            self.chan.close()
+        except Exception:
+            pass
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+    def run_cap(self, cmd, cap, timeout=None):
+        """带整体硬超时的命令（超时则放弃该命令，避免拖慢整批）"""
+        box = {}
+
+        def _run():
+            try:
+                box["v"] = self.run(cmd, timeout or cap)
+            except BaseException as e:      # noqa: BLE001
+                box["e"] = e
+
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+        th.join(cap)
+        if th.is_alive():
+            raise CmdTimeout(f"命令执行超过 {cap:.0f}s 未返回")
+        if "e" in box:
+            raise box["e"]
+        return box["v"]
+
+
