@@ -458,3 +458,155 @@ class SwitchSession:
         return box["v"]
 
 
+# ---------------------------------------------------------------- 巡检逻辑
+def mk(env: Env, plane: str, item: str, status: str, summary: str,
+       detail: str = "", raw: str = "", secs: float = 0.0, value: str = "") -> Record:
+    return Record(device=env.name, plane=plane, item=item, status=status, summary=summary,
+                  detail=detail, raw=raw, secs=round(secs, 2),
+                  os_ip=env.os_ip, sw_ip=env.sw_ip, value=value,
+                  cmd=RULE_INFO.get((plane, item), ("", ""))[0])
+
+
+def parse_gids(text: str):
+    """解析 hiroce5 gids 回显 -> [(ib_dev, net_dev, link)]"""
+    rows = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("ib_dev") or s.startswith("---"):
+            continue
+        tok = s.split()
+        if len(tok) < 3:
+            continue
+        link = tok[-1].lower().strip("*^")
+        if link not in ("up", "down"):
+            continue
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_\-\.]{1,40}$", tok[1]):
+            continue
+        rows.append((tok[0], tok[1], link))
+    return rows
+
+
+def parse_uboe_optical(text: str):
+    """解析 UboE 光模块回显 -> {npu_id: [(项目, 状态), ...]}"""
+    res = {}
+    cur = None
+    for line in text.splitlines():
+        m = re.match(r"^===\s*i=(\d+)\s*===?$", line.strip())
+        if m:
+            cur = int(m.group(1))
+            res.setdefault(cur, [])
+            continue
+        if cur is None or not line.strip().startswith("|"):
+            continue
+        parts = line.split("|")
+        if len(parts) >= 10:
+            res[cur].append((parts[3].strip(), parts[9].strip()))
+    return res
+
+
+def _plane_skip(env: Env, why: str, detail: str, status: str = "SKIP"):
+    """参数面检查未执行时，只按该机器实际组网类型记一条（未填组网则不记）"""
+    info = PLANE_INFO.get(env.plane)
+    if not info:
+        return []
+    return [mk(env, info[0], info[1], status, why, detail=detail)]
+
+
+def check_1825(env: Env, sess, opts: Options, cb) -> Record:
+    """参数面 = 1825：hiroce5 gids 的 net_dev 命名 + link 状态"""
+    plane, item = "1825平面", "1825网卡"
+    t = time.time()
+    try:
+        _rc, raw = sess.exec_cap("hiroce5 gids 2>&1", 12)
+    except Exception as e:
+        return mk(env, plane, item, "ERROR", f"查询失败：{short_err(e)}", secs=time.time() - t)
+    low = raw.lower()
+    if ("command not found" in low) or ("hiroce5: not found" in low) or ("no such file" in low and "hiroce5" in low):
+        return mk(env, plane, item, "ERROR", "设备上未找到 hiroce5 命令",
+                  detail="请确认 1825 网卡驱动与工具已安装后重试。", raw=raw,
+                  secs=time.time() - t)
+    rows = parse_gids(raw)
+    if not rows:
+        return mk(env, plane, item, "FAIL", "hiroce5 gids 未返回任何 GID 记录",
+                  detail="回显中只有表头没有 GID 行：请确认 1825 网卡驱动已加载、业务网口已 up。",
+                  raw=raw, secs=time.time() - t)
+
+    net_devs = sorted({r[1] for r in rows})
+    bad_names = sorted({r[1] for r in rows if not GIDS_NETDEV_RE.match(r[1])})
+    downs = [r for r in rows if r[2] != "up"]
+    ups = sum(1 for r in rows if r[2] == "up")
+    ibs = len({r[0] for r in rows})
+
+    detail = [f"GID 记录 {len(rows)} 行，RDMA 端口 {ibs} 个，net_dev {len(net_devs)} 个："
+              f"{'、'.join(net_devs[:12])}{' 等' if len(net_devs) > 12 else ''}",
+              f"link 为 up 的行数：{ups}（期望 {GIDS_EXPECT_UP}）"]
+    if bad_names:
+        detail.append("net_dev 命名不符（应为 ens0f0～ens3f1）：" + "、".join(bad_names[:12]) +
+                      ("" if len(bad_names) <= 12 else f" 等 {len(bad_names)} 个"))
+    if downs:
+        detail.append("link 非 up：" + "、".join(f"{r[1]}" for r in downs[:12]) +
+                      ("" if len(downs) <= 12 else f" 等 {len(downs)} 行"))
+    if not bad_names and not downs and ups != GIDS_EXPECT_UP:
+        detail.append(f"up 数量与期望不一致：若该机型只有 {ibs} 个 RDMA 端口，"
+                      f"正常应为 {ibs * 2} 行 up，请确认机型与组网。")
+
+    reasons = []
+    if bad_names:
+        reasons.append(f"{len(bad_names)} 个 net_dev 命名不符")
+    if downs:
+        reasons.append(f"{len(downs)} 个 GID 非 up")
+    if ups != GIDS_EXPECT_UP:
+        reasons.append(f"up 数量 {ups}（期望 {GIDS_EXPECT_UP}）")
+    ok = not reasons
+    summary = (f"{ups} 个 GID 全部 up，net_dev 命名合规" if ok
+               else "；".join(reasons))
+    return mk(env, plane, item, "PASS" if ok else "FAIL", summary,
+              detail="\n".join(detail), raw=raw, secs=time.time() - t)
+
+
+def check_uboe(env: Env, sess, opts: Options, cb) -> Record:
+    """参数面 = UboE：hccn_tool 光模块状态是否全为 Normal"""
+    plane, item = "UboE平面", "Uboe网卡"
+    t = time.time()
+    cmd = ("for i in 0 1 2 3 4 5 6 7; do echo \"=== i=$i ===\"; "
+           "hccn_tool -g -optical -i $i -optical_id 4 2>&1 | grep \"Bias Lane\" -A8; done")
+    try:
+        _rc, raw = sess.exec_cap(cmd, 25, max(opts.cmd_timeout, 60))
+    except Exception as e:
+        return mk(env, plane, item, "ERROR", f"查询失败：{short_err(e)}", secs=time.time() - t)
+
+    blocks = parse_uboe_optical(raw)
+    total_lines = sum(len(v) for v in blocks.values())
+    if not blocks or total_lines == 0:
+        err = ""
+        for line in raw.splitlines():
+            if re.search(r"error|fail|not found|No such", line, re.I):
+                err = line.strip()
+                break
+        return mk(env, plane, item, "FAIL", "hccn_tool 未返回光模块信息",
+                  detail=("0~7 号 NPU 均未取到 Bias Lane 数据。" +
+                          (f"\n设备回显：{err}" if err else "") +
+                          "\n请确认 hccn_tool 可用、NPU 驱动正常。"),
+                  raw=raw, secs=time.time() - t)
+
+    bad, lines_bad, detail = [], [], []
+    normal_total = 0
+    for i in sorted(blocks):
+        rows = blocks[i]
+        normal_total += sum(1 for _it, st in rows if st.lower() == "normal")
+        odd = [(it, st) for it, st in rows if st.lower() != "normal"]
+        if len(rows) != OPTICAL_LANE_LINES or odd:
+            bad.append(i)
+            lines_bad.append(f"NPU{i}：{len(rows)} 行，Normal {len(rows) - len(odd)} 行"
+                             + ("，异常项 " + "、".join(f"{it}={st}" for it, st in odd[:4]) if odd else ""))
+            detail.append(lines_bad[-1])
+    if bad:
+        summary = (f"{len(bad)} 个 NPU 光模块异常（Normal {normal_total}/{len(blocks) * OPTICAL_LANE_LINES}）")
+    else:
+        summary = f"8 个 NPU 光模块全部 Normal（{normal_total} 个 Normal）"
+    head = (f"检查 NPU 0~7 共 {len(blocks)} 组，每组应 {OPTICAL_LANE_LINES} 行 Normal；"
+            f"实际 Normal {normal_total} 个。")
+    return mk(env, plane, item, "FAIL" if bad else "PASS", summary,
+              detail="\n".join([head] + detail), raw=raw, secs=time.time() - t)
+
+
