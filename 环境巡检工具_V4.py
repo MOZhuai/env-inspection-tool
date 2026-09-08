@@ -610,3 +610,302 @@ def check_uboe(env: Env, sess, opts: Options, cb) -> Record:
               detail="\n".join([head] + detail), raw=raw, secs=time.time() - t)
 
 
+def check_os(env: Env, opts: Options, cb) -> list:
+    def emit(r):
+        cb("record", r)
+        return r
+
+    recs = []
+    if not env.os_ip:
+        cb("log", f"[{env.name}] 未配置 os_ip，跳过通用信息与参数面检查")
+        for item in ("HDK版本", "NPU告警", "rootinfo"):
+            recs.append(emit(mk(env, "通用信息", item, "SKIP", "未配置 os_ip",
+                                detail="环境信息表中该设备未填写 os_ip，跳过通用信息检查。")))
+        recs.extend(_plane_skip(env, "未配置 os_ip",
+                                "环境信息表中该设备未填写 os_ip，无法执行参数面检查。", "SKIP"))
+        return recs
+    t_conn = time.time()
+    try:
+        sess = OSSession(env.os_ip, env.os_user, env.os_pwd, opts.connect_timeout)
+    except Exception as e:
+        msg = short_err(e)
+        cb("log", f"[{env.name}] OS {env.os_ip} 连接失败：{msg}")
+        for item in ("HDK版本", "NPU告警", "rootinfo"):
+            recs.append(emit(mk(env, "通用信息", item, "ERROR", f"SSH 连接失败：{msg}",
+                                detail="请确认 os_ip、账号密码及网络连通性，或该设备是否已开机。",
+                                secs=time.time() - t_conn)))
+        for r in _plane_skip(env, f"SSH 连接失败：{msg}",
+                             "os_ip 无法登录，参数面检查未执行；请确认账号密码与网络连通性。",
+                             "ERROR"):
+            recs.append(emit(r))
+        return recs
+
+    cb("log", f"[{env.name}] OS {env.os_ip} 已连接（{time.time()-t_conn:.1f}s）")
+    try:
+        # ---- HDK 版本
+        t = time.time()
+        try:
+            rc, raw = sess.exec_cap("npu-smi info -t board -i 0 2>&1", 10)
+            sw, fw, chip = parse_board(raw)
+            if not sw and not fw:
+                recs.append(emit(mk(env, "通用信息", "HDK版本", "FAIL", "未解析到驱动/固件版本",
+                                    detail="命令回显中未找到 Software Version / Firmware Version，"
+                                           "请确认 npu-smi 可用。", raw=raw, secs=time.time() - t)))
+            else:
+                recs.append(emit(mk(env, "通用信息", "HDK版本", "PASS",
+                                    f"驱动 {sw or '未知'} / 固件 {fw or '未知'}",
+                                    detail=f"芯片：{chip or '未知'}；Software Version={sw or '未获取'}；"
+                                           f"Firmware Version={fw or '未获取'}。",
+                                    raw=raw, secs=time.time() - t,
+                                    value=f"{sw or '未知'} / {fw or '未知'}")))
+        except Exception as e:
+            recs.append(emit(mk(env, "通用信息", "HDK版本", "ERROR", f"查询失败：{short_err(e)}",
+                                secs=time.time() - t)))
+
+        # ---- NPU 健康
+        t = time.time()
+        try:
+            raws = sess.exec_many([f"npu-smi info -t health -i {i} 2>&1" for i in range(8)], 12)
+            missing = [i for i, x in enumerate(raws) if not x]
+            if missing:        # 个别卡响应慢：对缺失的卡再给一次机会
+                retry = sess.exec_many(
+                    [f"npu-smi info -t health -i {i} 2>&1" for i in missing], 10)
+                for i, txt in zip(missing, retry):
+                    if txt:
+                        raws[i] = txt
+            got = [x for x in raws if x]
+            if len(got) >= 4:
+                raw = "\n".join(got)
+            else:      # 并发通道不被支持时回退为单次串行查询
+                rc, raw = sess.exec_cap("for i in $(seq 0 7); do npu-smi info -t health -i $i; "
+                                        "done 2>&1", 22)
+            cards = parse_health(raw)
+            bad = [c for c in cards if c["status"].upper() != "OK"]
+            if not cards:
+                recs.append(emit(mk(env, "通用信息", "NPU告警", "FAIL", "未采集到 NPU 健康信息",
+                                    detail="命令回显中未解析到 NPU ID / Health Status。",
+                                    raw=raw, secs=time.time() - t)))
+            elif bad:
+                desc = "；".join(f"NPU{c['id']} {c['status']}（Error Code={c['code'] or 'NA'}，"
+                                f"{c['info'] or '无描述'}）" for c in bad)
+                recs.append(emit(mk(env, "通用信息", "NPU告警", "FAIL",
+                                    f"{len(bad)}/{len(cards)} 张卡告警", detail=desc,
+                                    raw=raw, secs=time.time() - t)))
+            elif len(cards) < 8:
+                recs.append(emit(mk(env, "通用信息", "NPU告警", "ERROR",
+                                    f"仅采集到 {len(cards)}/8 张卡",
+                                    detail="部分 NPU 健康查询未返回（卡响应过慢），"
+                                           "请复检该设备；已采集到的卡状态："
+                                           + "、".join(f"NPU{c['id']}={c['status']}" for c in cards),
+                                    raw=raw, secs=time.time() - t)))
+            else:
+                recs.append(emit(mk(env, "通用信息", "NPU告警", "PASS",
+                                    f"{len(cards)}/8 张卡健康",
+                                    detail="8 张 NPU 卡 Health Status 全部为 OK。",
+                                    raw=raw, secs=time.time() - t)))
+        except Exception as e:
+            recs.append(emit(mk(env, "通用信息", "NPU告警", "ERROR", f"查询失败：{short_err(e)}",
+                                secs=time.time() - t)))
+
+        # ---- rootinfo 一致性
+        t = time.time()
+        try:
+            rc, local = sess.exec_cap("cat /etc/hccl_rootinfo.json 2>&1", 12)
+            if "No such file" in local or not local.strip():
+                recs.append(emit(mk(env, "通用信息", "rootinfo", "FAIL",
+                                    "/etc/hccl_rootinfo.json 不存在",
+                                    detail="设备上未找到 /etc/hccl_rootinfo.json，无法比对。",
+                                    raw=local, secs=time.time() - t)))
+            else:
+                gen_cmd = ("cd /tmp && rm -f hccl_rootinfo_check.json && "
+                           "timeout 90 mindcluster-tools rootinfo --output hccl_rootinfo_check.json "
+                           "--max_level 2 2>&1; echo RC=$?; ls -l /tmp/hccl_rootinfo_check.json 2>&1")
+                rc2, gen_log = sess.exec_cap(gen_cmd, 18, max(opts.cmd_timeout, 100))
+                rc3, gen = sess.exec_cap("cat /tmp/hccl_rootinfo_check.json 2>&1", 12)
+                sess.exec_cap("rm -f /tmp/hccl_rootinfo_check.json", 10)
+                if not gen.strip() or "No such file" in gen:
+                    recs.append(emit(mk(env, "通用信息", "rootinfo", "FAIL",
+                                        "生成 rootinfo 文件失败",
+                                        detail="mindcluster-tools rootinfo 未生成结果文件，"
+                                               "可能未安装该工具（可执行 python3 -m pip install "
+                                               "--force-reinstall --upgrade unofficial-ascend-tools）。",
+                                        raw=gen_log + "\n" + gen, secs=time.time() - t)))
+                else:
+                    same = False
+                    note = ""
+                    try:
+                        a, b = json.loads(local), json.loads(gen)
+                        same = a == b
+                        if not same:
+                            diffs = json_diff(a, b)
+                            note = "差异：" + "；".join(diffs) if diffs else "内容结构化差异"
+                    except Exception:
+                        same = local.strip() == gen.strip()
+                        note = "非 JSON 内容，按文本比对"
+                    detail = f"本地文件 {len(local)} 字节，生成文件 {len(gen)} 字节。"
+                    if note:
+                        detail += "\n" + note
+                    recs.append(emit(mk(env, "通用信息", "rootinfo", "PASS" if same else "FAIL",
+                                        "与 /etc/hccl_rootinfo.json 完全一致" if same else "与本地文件不一致",
+                                        detail=detail, raw="--- 本地 ---\n" + local + "\n--- 生成 ---\n" + gen,
+                                        secs=time.time() - t)))
+        except Exception as e:
+            recs.append(emit(mk(env, "通用信息", "rootinfo", "ERROR", f"比对失败：{short_err(e)}",
+                                secs=time.time() - t)))
+
+        # ---- 参数面（1825 / UboE，按环境信息中的参数面组网类型选做一项）
+        if env.plane == "1825":
+            recs.append(emit(check_1825(env, sess, opts, cb)))
+        elif env.plane == "uboe":
+            recs.append(emit(check_uboe(env, sess, opts, cb)))
+        else:
+            cb("log", f"[{env.name}] 参数面组网未填写，跳过参数面检查（总览显示“未配置”）")
+    finally:
+        sess.close()
+    return recs
+
+
+def check_switch(env: Env, opts: Options, cb) -> list:
+    def emit(r):
+        cb("record", r)
+        return r
+
+    recs = []
+    if not env.sw_ip:
+        cb("log", f"[{env.name}] 未配置 1213 前台地址，跳过 UBC 平面检查")
+        for item in ("1213版本", "CRC误码率", "是否有降lane", "是否有端口down"):
+            recs.append(emit(mk(env, "UBC平面", item, "SKIP", "未配置 1213 前台地址",
+                                detail="环境信息表中该设备未填写 1213前台_ip，跳过 UBC 平面检查。")))
+        return recs
+    t_conn = time.time()
+    try:
+        sess = SwitchSession(env.sw_ip, env.sw_user, env.sw_pwd, opts.connect_timeout)
+    except Exception as e:
+        msg = short_err(e)
+        cb("log", f"[{env.name}] 1213 {env.sw_ip} 连接失败：{msg}")
+        for item in ("1213版本", "CRC误码率", "是否有降lane", "是否有端口down"):
+            recs.append(emit(mk(env, "UBC平面", item, "ERROR", f"SSH 连接失败：{msg}",
+                                detail="请确认 1213前台_ip、账号密码及网络连通性。",
+                                secs=time.time() - t_conn)))
+        return recs
+
+    cb("log", f"[{env.name}] 1213 {env.sw_ip} 已连接（{time.time()-t_conn:.1f}s）")
+    raw_intb, raw_info = "", ""
+
+    # ---- 1213 版本
+    t = time.time()
+    try:
+        raw = sess.run_cap("display startup", 12)
+        d = parse_dis_st(raw)
+        need = ["Configured startup system software", "Startup system software",
+                "Next startup system software"]
+        got = {k: d.get(k, "") for k in need}
+        vals = [norm_ver(v) for v in got.values()]
+        if not any(vals):
+            recs.append(emit(mk(env, "UBC平面", "1213版本", "FAIL", "未解析到启动版本信息",
+                                detail="display startup 回显中未找到 Startup system software。",
+                                raw=raw, secs=time.time() - t)))
+        elif len(set(vals)) == 1:
+            recs.append(emit(mk(env, "UBC平面", "1213版本", "PASS", f"版本 {vals[0]}（三处一致）",
+                                detail="Configured / Startup / Next startup 三处版本号一致。",
+                                raw=raw, secs=time.time() - t, value=vals[0])))
+        else:
+            detail = "\n".join(f"{k}: {v}" for k, v in got.items())
+            recs.append(emit(mk(env, "UBC平面", "1213版本", "FAIL", "三处启动版本不一致",
+                                detail=detail, raw=raw, secs=time.time() - t)))
+    except Exception as e:
+        recs.append(emit(mk(env, "UBC平面", "1213版本", "ERROR", f"查询失败：{short_err(e)}",
+                            secs=time.time() - t)))
+
+    # ---- 端口表（CRC + down 共用一次采集）
+    t = time.time()
+    intb_err = ""
+    try:
+        if opts.reset_counters:
+            sess.run_cap("reset interface counters", 25)
+            time.sleep(1.5)
+        raw_intb = sess.run_cap("display interface brief", 22)
+    except Exception as e:
+        intb_err = short_err(e)
+        cb("log", f"[{env.name}] 端口表查询失败：{intb_err}")
+
+    ports = parse_int_brief(raw_intb) if raw_intb else []
+
+    if intb_err or not ports:
+        for item in ("CRC误码率", "是否有端口down"):
+            recs.append(emit(mk(env, "UBC平面", item, "ERROR",
+                                f"端口表查询失败：{intb_err or '未解析到端口数据'}",
+                                raw=raw_intb, secs=time.time() - t)))
+    else:
+        bad_crc = [(p, e) for p, _phy, _pr, e, _o in ports if e is not None and e > CRC_THRESHOLD]
+        if bad_crc:
+            bad_crc.sort(key=lambda x: -x[1])
+            names = "、".join(f"{p}({e})" for p, e in bad_crc[:10])
+            more = "" if len(bad_crc) <= 10 else f" 等 {len(bad_crc)} 个端口"
+            recs.append(emit(mk(env, "UBC平面", "CRC误码率", "FAIL",
+                                f"{len(bad_crc)} 个端口 inErrors > {CRC_THRESHOLD}",
+                                detail=f"端口：{names}{more}\n判定门限：inErrors > {CRC_THRESHOLD}",
+                                raw=raw_intb, secs=time.time() - t)))
+        else:
+            recs.append(emit(mk(env, "UBC平面", "CRC误码率", "PASS",
+                                f"全部 {len(ports)} 个端口 inErrors ≤ {CRC_THRESHOLD}",
+                                detail=f"共统计 {len(ports)} 个端口，未发现 inErrors > {CRC_THRESHOLD} 的端口。",
+                                raw=raw_intb, secs=time.time() - t)))
+
+        bad_down = [p for p, _phy, pr, _e, _o in ports
+                    if pr.startswith("down") or pr in ("^down", "*down")
+                    if p.lower() not in BASELINE_DOWN]
+        if bad_down:
+            recs.append(emit(mk(env, "UBC平面", "是否有端口down", "FAIL",
+                                f"{len(bad_down)} 个非基线端口 down",
+                                detail="端口：" + "、".join(bad_down[:20]) +
+                                       ("" if len(bad_down) <= 20 else f" 等 {len(bad_down)} 个") +
+                                       "\n基线端口：400GUB1/17/9、400GUB1/18/9、MEth0/0/1 允许 down。",
+                                raw=raw_intb, secs=time.time() - t)))
+        else:
+            recs.append(emit(mk(env, "UBC平面", "是否有端口down", "PASS",
+                                "除基线端口外无端口 down",
+                                detail="全部端口 Protocol 正常，基线 down 端口（400GUB1/17/9、"
+                                       "400GUB1/18/9、MEth0/0/1）已按规则排除。",
+                                raw=raw_intb, secs=time.time() - t)))
+
+    # ---- 降 lane
+    t = time.time()
+    try:
+        raw_info = sess.run_cap("display interface info", 22)
+        lanes = parse_int_info(raw_info)
+        up_names = {p.lower() for p, phy, pr, _e, _o in ports
+                    if phy.startswith("up") and pr.startswith("up")} if ports else None
+        mism = [(p, r, real) for p, r, real in lanes if r != real]
+        if up_names is not None:
+            mism_online = [m for m in mism if m[0].lower() in up_names]
+            skipped_down = len(mism) - len(mism_online)
+        else:
+            mism_online, skipped_down = mism, 0
+        if not lanes:
+            recs.append(emit(mk(env, "UBC平面", "是否有降lane", "FAIL", "未解析到 lane 信息",
+                                detail="display interface info 回显中未找到 "
+                                       "running-lane-num / real-lane-num 数据。",
+                                raw=raw_info, secs=time.time() - t)))
+        elif mism_online:
+            recs.append(emit(mk(env, "UBC平面", "是否有降lane", "FAIL",
+                                f"{len(mism_online)} 个在线端口降lane",
+                                detail="端口（running / real）：" +
+                                       "、".join(f"{p}({r}/{real})" for p, r, real in mism_online[:20]) +
+                                       ("" if len(mism_online) <= 20 else f" 等 {len(mism_online)} 个"),
+                                raw=raw_info, secs=time.time() - t)))
+        else:
+            extra = f"；已忽略 {skipped_down} 个 down 端口的 0 lane 记录" if skipped_down else ""
+            recs.append(emit(mk(env, "UBC平面", "是否有降lane", "PASS",
+                                f"在线端口未发现降lane{extra}",
+                                detail=f"共检查 {len(lanes)} 个端口，在线端口的 running-lane-num 与 "
+                                       f"real-lane-num 均一致。",
+                                raw=raw_info, secs=time.time() - t)))
+    except Exception as e:
+        recs.append(emit(mk(env, "UBC平面", "是否有降lane", "ERROR", f"查询失败：{short_err(e)}",
+                            secs=time.time() - t)))
+    finally:
+        sess.close()
+    return recs
+
+
