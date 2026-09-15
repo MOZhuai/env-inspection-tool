@@ -909,3 +909,82 @@ def check_switch(env: Env, opts: Options, cb) -> list:
     return recs
 
 
+def rec_sort_key(r):
+    return (PLANE_ORDER.index(r.plane) if r.plane in PLANE_ORDER else 9,
+            list(RULE_INFO).index((r.plane, r.item))
+            if (r.plane, r.item) in RULE_INFO else 9)
+
+
+def inspect_env(env: Env, opts: Options, cb) -> list:
+    cb("env_start", env)
+    t0 = time.time()
+    recs = []
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_os = ex.submit(check_os, env, opts, cb)
+        f_sw = ex.submit(check_switch, env, opts, cb)
+        for f in (f_os, f_sw):
+            try:
+                recs.extend(f.result())
+            except Exception as e:
+                cb("log", f"[{env.name}] 巡检异常：{short_err(e)}\n{traceback.format_exc()}")
+    recs.sort(key=rec_sort_key)
+    cb("env_done", (env, recs, time.time() - t0))
+    return recs
+
+
+def run_inspection(envs, opts, cb):
+    """多设备并发：每台设备拆成「OS + 参数面」与「UBC 平面」两个任务，统一进一个线程池。
+
+    设备多时（几十台）也能在 1 分钟内出结果；并发数由 opts.jobs 控制。
+    """
+    cb("start", envs)
+    opts.deadline = time.time() + opts.total_timeout
+    t0 = time.time()
+    all_recs = []
+    if not envs:
+        cb("done", ([], 0.0))
+        return []
+
+    jobs = max(1, int(getattr(opts, "jobs", DEFAULT_JOBS) or DEFAULT_JOBS))
+    jobs = min(jobs, max(2, len(envs) * 2))
+    pending = {e.name: [2, [], time.time()] for e in envs}
+    cb("log", f"并发巡检：{len(envs)} 台设备 / {len(envs) * 2} 个任务，并发数 {jobs}")
+
+    def on_task(env, part, recs, ok=True):
+        all_recs.extend(recs)
+        st = pending[env.name]
+        st[1].extend(recs)
+        st[0] -= 1
+        if st[0] <= 0:
+            cb("env_done", (env, sorted(st[1], key=rec_sort_key), time.time() - st[2]))
+
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        futs = {}
+        for e in envs:
+            futs[ex.submit(check_os, e, opts, cb)] = (e, "通用信息/参数面")
+            futs[ex.submit(check_switch, e, opts, cb)] = (e, "UBC平面")
+        for f in as_completed(futs):
+            env, part = futs[f]
+            try:
+                recs = f.result()
+            except Exception as e:
+                cb("log", f"[{env.name}] {part} 巡检线程异常：{short_err(e)}")
+                recs = []
+            on_task(env, part, recs)
+
+    # 附加：多设备驱动/固件版本一致性
+    hdk = {}
+    for r in all_recs:
+        if r.item == "HDK版本" and r.status == "PASS" and "/" in r.summary:
+            hdk.setdefault(r.summary, []).append(r.device)
+    if len(hdk) > 1:
+        detail = "\n".join(f"{'、'.join(d)}：{v}" for v, d in hdk.items())
+        all_recs.append(Record(device="全部设备", plane="通用信息", item="版本一致性", status="WARN",
+                               summary=f"驱动/固件版本存在 {len(hdk)} 种组合，请确认是否符合预期",
+                               detail=detail, cmd="-", secs=0.0, os_ip="—", sw_ip=""))
+    order = {e.name: n for n, e in enumerate(envs)}
+    all_recs.sort(key=lambda r: (order.get(r.device, 99),) + rec_sort_key(r))
+    cb("done", (all_recs, time.time() - t0))
+    return all_recs
+
+
