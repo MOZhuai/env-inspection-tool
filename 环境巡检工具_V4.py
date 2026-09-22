@@ -988,3 +988,64 @@ def run_inspection(envs, opts, cb):
     return all_recs
 
 
+# ---------------------------------------------------------------- 总览矩阵
+def overview_cell(rec):
+    """总览单元格文本：版本类显示版本号，其余显示 OK / NOK。"""
+    if rec is None:
+        return "—"
+    if rec.status == "PASS":
+        return rec.value or "OK"
+    if rec.status == "FAIL":
+        return "NOK"
+    if rec.status == "ERROR":
+        return "失败"
+    if rec.status == "WARN":
+        return "警告"
+    return "—"
+
+
+def find_record(records, device, plane, item):
+    for r in records:
+        if r.device == device and r.plane == plane and r.item == item:
+            return r
+    return None
+
+
+def plane_record(env, records):
+    """该设备参数面对应的检查记录（按组网类型选 1825 / UboE）"""
+    info = PLANE_INFO.get(env.plane)
+    if not info:
+        return None
+    return find_record(records, env.name, info[0], info[1])
+
+
+def overview_entry(env, col, records):
+    """-> (展示文本, 状态, Record|None)，参数面列按组网类型展示 1825 / UboE 结果"""
+    plane, item, typ = col
+    if typ == "plane":
+        if not env.plane:
+            return ("未配置", "SKIP", None)
+        rec = plane_record(env, records)
+        label = env.plane_title()
+        if rec is None:
+            return (f"{label} —", "SKIP", None)
+        txt = {"PASS": "OK", "FAIL": "NOK", "ERROR": "失败",
+               "WARN": "警告"}.get(rec.status, "—")
+        return (f"{label} {txt}", rec.status, rec)
+    rec = find_record(records, env.name, plane, item)
+    return (overview_cell(rec), (rec.status if rec else "SKIP"), rec)
+
+
+def overview_rows(envs, records):
+    """[(env, [(文本, 状态, Record|None), ...]), ...]，列顺序同 OVERVIEW_COLUMNS。"""
+    rows = []
+    for e in envs:
+        rows.append((e, [overview_entry(e, c, records) for c in OVERVIEW_COLUMNS]))
+    return rows
+
+
+def overview_records(records):
+    """与 overview_rows 对应的 Record 矩阵，用于取状态着色/详情。"""
+    return records
+
+
