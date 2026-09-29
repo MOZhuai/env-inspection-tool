@@ -1049,3 +1049,72 @@ def overview_records(records):
     return records
 
 
+# ---------------------------------------------------------------- 环境文件
+def read_env_xlsx(path: str):
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True, data_only=True)
+    ws = wb.worksheets[0]
+    rows = list(ws.iter_rows(values_only=True))
+    wb.close()
+    if not rows:
+        raise ValueError("环境信息表为空")
+
+    header = [str(c or "").strip() for c in rows[0]]
+    idx = {"name": None, "os_ip": None, "os_auth": None, "sw_ip": None, "sw_auth": None,
+           "plane": None}
+    for i, h in enumerate(header):
+        hl = h.lower()
+        if not h:
+            continue
+        if "参数面" in h or "组网" in h:
+            if idx["plane"] is None:
+                idx["plane"] = i
+        elif ("1213" in h) or ("前台" in h):
+            if "ip" in hl and idx["sw_ip"] is None:
+                idx["sw_ip"] = i
+            elif ("账号" in h or "密码" in h or "pass" in hl) and idx["sw_auth"] is None:
+                idx["sw_auth"] = i
+        elif "ip" in hl and idx["os_ip"] is None:
+            idx["os_ip"] = i
+        elif ("账号" in h or "密码" in h or "pass" in hl) and idx["os_auth"] is None:
+            idx["os_auth"] = i
+        elif ("序号" in h or "设备" in h or "名称" in h) and idx["name"] is None:
+            idx["name"] = i
+
+    if idx["os_ip"] is None and idx["sw_ip"] is None:
+        raise ValueError("未识别到 os_ip / 1213前台_ip 列，请检查表头")
+
+    def cell(r, key):
+        i = idx[key]
+        if i is None or i >= len(r) or r[i] is None:
+            return ""
+        return str(r[i]).strip()
+
+    def plane_of(v: str) -> str:
+        s = (v or "").strip().lower().replace(" ", "")
+        if "1825" in s:
+            return "1825"
+        if "uboe" in s or s.startswith("ubo"):
+            return "uboe"
+        return ""
+
+    envs = []
+    for n, r in enumerate(rows[1:], start=1):
+        os_ip, sw_ip = cell(r, "os_ip"), cell(r, "sw_ip")
+        if not os_ip and not sw_ip:
+            continue
+        os_user, _, os_pwd = cell(r, "os_auth").partition("/")
+        sw_user, _, sw_pwd = cell(r, "sw_auth").partition("/")
+        if not os_user and os_ip:
+            os_user = "root"
+        if not sw_user and sw_ip:
+            sw_user = "huawei"
+        envs.append(Env(name=cell(r, "name") or f"设备{n}", os_ip=os_ip,
+                        os_user=os_user, os_pwd=os_pwd, sw_ip=sw_ip,
+                        sw_user=sw_user, sw_pwd=sw_pwd,
+                        plane=plane_of(cell(r, "plane"))))
+    if not envs:
+        raise ValueError("未读取到有效的设备行")
+    return envs
+
+
