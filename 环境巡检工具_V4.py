@@ -1118,3 +1118,145 @@ def read_env_xlsx(path: str):
     return envs
 
 
+# ---------------------------------------------------------------- 导出
+def export_xlsx(path, envs, records, meta):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    navy = "1F3A5F"
+    thin = Side(style="thin", color="D5DBE3")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    def fill_of(status):
+        m = STATUS_META.get(status, STATUS_META["SKIP"])
+        return PatternFill("solid", fgColor=m["bg"].lstrip("#"))
+
+    def font_of(status, bold=True):
+        m = STATUS_META.get(status, STATUS_META["SKIP"])
+        return Font(bold=bold, color=m["fg"].lstrip("#"))
+
+    # ---------------- 总览矩阵：设备为行，检查项为列
+    ws = wb.active
+    ws.title = "巡检总览"
+    ws.sheet_view.showGridLines = False
+    ncol = 3 + len(OVERVIEW_COLUMNS) + 1
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)
+    c = ws.cell(1, 1, f"{APP_NAME} · 巡检总览")
+    c.font = Font(size=18, bold=True, color="FFFFFF")
+    c.fill = PatternFill("solid", fgColor=navy)
+    c.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 42
+
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)
+    ws.cell(2, 1, meta.get("input", "")).font = Font(size=9, color="6B7785")
+
+    ws.cell(4, 1, "巡检时间").font = Font(bold=True, color="4A5568")
+    ws.cell(4, 2, meta.get("time", ""))
+    ws.cell(4, 4, "巡检用时").font = Font(bold=True, color="4A5568")
+    ws.cell(4, 5, f"{meta.get('secs', 0):.1f} 秒")
+    ws.cell(4, 7, "设备数量").font = Font(bold=True, color="4A5568")
+    ws.cell(4, 8, f"{len(envs)} 台")
+
+    hdr = ["设备", "OS IP", "1213 IP"] + [i for _p, i, _t in OVERVIEW_COLUMNS] + ["结论"]
+    row0 = 6
+    for j, h in enumerate(hdr, 1):
+        cell = ws.cell(row0, j, h)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=navy)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border
+    ws.row_dimensions[row0].height = 32
+
+    r = row0
+    for env, cells in overview_rows(envs, records):
+        r += 1
+        vals = [env.name, env.os_ip, env.sw_ip] + [t for t, _s, _r in cells]
+        fails = 0
+        for j, v in enumerate(vals, 1):
+            cell = ws.cell(r, j, v)
+            cell.border = border
+            cell.alignment = Alignment(horizontal="left" if j == 1 else "center",
+                                       vertical="center", wrap_text=j in (4, 7))
+            if j > 3 and j <= 3 + len(OVERVIEW_COLUMNS):
+                st = cells[j - 4][1]
+                if st in ("FAIL", "ERROR"):
+                    fails += 1
+                cell.fill = fill_of(st)
+                cell.font = font_of(st, bold=(st != "PASS"))
+        verdict = "存在异常" if fails else "正常"
+        vc = ws.cell(r, ncol, verdict)
+        vc.border = border
+        vc.alignment = Alignment(horizontal="center", vertical="center")
+        vc.font = Font(bold=True, color="B42318" if fails else "0F6B36")
+        ws.row_dimensions[r].height = 34
+
+    # 版本一致性等全局提示
+    notes = [x for x in records if x.item == "版本一致性"]
+    if notes:
+        r += 2
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
+        cell = ws.cell(r, 1, "提示：" + "；".join(
+            n.summary + "（" + n.detail.replace("\n", "；") + "）" for n in notes))
+        cell.fill = fill_of("WARN")
+        cell.font = font_of("WARN", bold=False)
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, indent=1)
+        ws.row_dimensions[r].height = 30
+
+    widths = [12, 17, 17, 24, 12, 12, 33, 12, 14, 15, 16, 10]
+    for i, w in enumerate(widths[:ncol], 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    # ---------------- 明细
+    ws2 = wb.create_sheet("检查明细")
+    headers = ["序号", "设备", "OS IP", "1213 IP", "平面", "检查项", "状态",
+               "结论", "详情", "命令", "耗时(s)"]
+    widths = [6, 12, 16, 16, 10, 16, 8, 46, 52, 40, 9]
+    for j, h in enumerate(headers, 1):
+        cell = ws2.cell(1, j, h)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=navy)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border
+    ws2.row_dimensions[1].height = 26
+    for i, rec in enumerate(records, 1):
+        m = STATUS_META.get(rec.status, STATUS_META["SKIP"])
+        vals = [i, rec.device, rec.os_ip, rec.sw_ip, rec.plane, rec.item,
+                m["label"], rec.summary, rec.detail, rec.cmd, rec.secs]
+        for j, v in enumerate(vals, 1):
+            cell = ws2.cell(i + 1, j, v)
+            cell.border = border
+            cell.alignment = Alignment(horizontal="center" if j in (1, 5, 7, 11) else "left",
+                                       vertical="top", wrap_text=j in (8, 9, 10))
+            if j == 7:
+                cell.fill = fill_of(rec.status)
+                cell.font = Font(bold=True, color=m["fg"].lstrip("#"))
+    for j, w in enumerate(widths, 1):
+        ws2.column_dimensions[get_column_letter(j)].width = w
+    ws2.freeze_panes = "A2"
+    ws2.auto_filter.ref = f"A1:K{max(1, len(records) + 1)}"
+
+    # ---------------- 原始回显
+    ws3 = wb.create_sheet("原始回显")
+    for j, h in enumerate(["设备", "平面", "检查项", "命令", "回显"], 1):
+        cell = ws3.cell(1, j, h)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=navy)
+        cell.alignment = Alignment(horizontal="center")
+    for i, rec in enumerate(records, 2):
+        ws3.cell(i, 1, rec.device)
+        ws3.cell(i, 2, rec.plane)
+        ws3.cell(i, 3, rec.item)
+        ws3.cell(i, 4, rec.cmd).alignment = Alignment(wrap_text=True, vertical="top")
+        cell = ws3.cell(i, 5, rec.raw)
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+        cell.font = Font(name="Consolas", size=8)
+    for j, w in enumerate([12, 10, 16, 38, 110], 1):
+        ws3.column_dimensions[get_column_letter(j)].width = w
+    ws3.freeze_panes = "A2"
+
+    wb.save(path)
+    return path
+
+
