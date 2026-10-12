@@ -1260,3 +1260,188 @@ def export_xlsx(path, envs, records, meta):
     return path
 
 
+def export_html(path, envs, records, meta):
+    esc = html.escape
+    by_status = {}
+    for rec in records:
+        by_status[rec.status] = by_status.get(rec.status, 0) + 1
+
+    def cls(status):
+        return {"PASS": "ok", "FAIL": "nok", "ERROR": "nok",
+                "WARN": "warn", "SKIP": "skip"}.get(status, "skip")
+
+    # ---- 总览矩阵
+    ov_head = "".join(f"<th>{esc(i)}</th>" for _p, i, _t in OVERVIEW_COLUMNS)
+    ov_rows = []
+    for env, cells in overview_rows(envs, records):
+        tds = []
+        for (text, st, rec) in cells:
+            title = f"{rec.summary}" if rec is not None else text
+            tds.append(f'<td class="ovc {cls(st)}" title="{esc(title)}">{esc(text)}</td>')
+        fails = sum(1 for rec in records
+                    if rec.device == env.name and rec.status in ("FAIL", "ERROR"))
+        verdict = ('<span class="bad">存在异常</span>' if fails
+                   else '<span class="good">正常</span>')
+        ptag = env.plane_title()
+        ptxt = (f'<span class="ptag">{esc(ptag)}</span>' if ptag
+                else '<span class="ptag none">未配置</span>')
+        ov_rows.append(
+            f'<tr data-device="{esc(env.name)}">'
+            f'<td class="ovdev"><b>{esc(env.name)}</b>{ptxt}'
+            f'<div class="sub">{esc(env.os_ip)} / {esc(env.sw_ip)}</div></td>'
+            f'{"".join(tds)}<td class="ovv">{verdict}</td></tr>')
+
+    notes = [x for x in records if x.item == "版本一致性"]
+    note_html = ""
+    if notes:
+        note_html = ('<div class="note">⚠ ' + "；".join(
+            esc(n.summary) + "（" + esc(n.detail).replace("\n", "；") + "）" for n in notes)
+            + "</div>")
+
+    # ---- 明细
+    rows = []
+    for i, rec in enumerate(records, 1):
+        m = STATUS_META.get(rec.status, STATUS_META["SKIP"])
+        raw_block = ""
+        if rec.raw:
+            raw_block = (f"<details><summary>查看原始回显</summary>"
+                         f"<pre>{esc(rec.raw[:20000])}</pre></details>")
+        rows.append(f"""
+        <tr data-status="{rec.status}" data-device="{esc(rec.device)}">
+          <td class="idx">{i}</td>
+          <td>{esc(rec.device)}</td>
+          <td class="mono">{esc(rec.os_ip)}<br><span class="sub">{esc(rec.sw_ip)}</span></td>
+          <td>{esc(rec.plane)}</td>
+          <td class="item">{esc(rec.item)}</td>
+          <td><span class="pill" style="color:{m['fg']};background:{m['bg']}">
+              <i style="background:{m['dot']}"></i>{m['label']}</span></td>
+          <td class="sum">{esc(rec.summary)}
+              <div class="detail">{esc(rec.detail)}</div>{raw_block}</td>
+          <td class="mono small">{esc(rec.cmd)}</td>
+          <td class="num">{rec.secs:.1f}</td>
+        </tr>""")
+
+    device_cards = []
+    for env in envs:
+        rs = [rec for rec in records if rec.device == env.name]
+        f = sum(1 for rec in rs if rec.status in ("FAIL", "ERROR"))
+        p = sum(1 for rec in rs if rec.status == "PASS")
+        device_cards.append(
+            f"<div class='dcard'><div class='dname'>{esc(env.name)}</div>"
+            f"<div class='dip'>{esc(env.os_ip)} · {esc(env.sw_ip)}</div>"
+            f"<div class='dstat'><b class='{'bad' if f else 'good'}'>"
+            f"{'存在 ' + str(f) + ' 项异常' if f else '全部正常'}</b>"
+            f"<span>正常 {p} 项</span></div></div>")
+
+    device_options = "".join(f'<option value="{esc(e.name)}">{esc(e.name)}</option>' for e in envs)
+
+    doc = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{APP_NAME} {APP_TAG} 报告 · {esc(meta.get('time',''))}</title>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:"Microsoft YaHei UI","PingFang SC",Segoe UI,sans-serif;background:#f2f5f9;color:#1a2433;font-size:13px}}
+.hero{{background:linear-gradient(120deg,#16324f,#1f4d7a);color:#fff;padding:26px 34px 30px}}
+.hero h1{{font-size:21px;font-weight:600;letter-spacing:.5px}}
+.hero .meta{{margin-top:8px;font-size:12px;color:#b9cde2}}
+.chips{{display:flex;gap:14px;margin:-22px 34px 0;flex-wrap:wrap}}
+.chip{{background:#fff;border-radius:10px;padding:14px 20px;box-shadow:0 4px 14px rgba(20,45,75,.08);min-width:120px}}
+.chip .k{{font-size:11px;color:#6b7c93;letter-spacing:.5px}}
+.chip .v{{font-size:22px;font-weight:600;margin-top:4px}}
+.sec{{margin:22px 34px 8px;font-size:14px;font-weight:600;color:#1f3a5f}}
+.sec small{{font-weight:400;color:#8b98aa;margin-left:8px;font-size:12px}}
+.wrap{{margin:0 34px;background:#fff;border-radius:12px;box-shadow:0 4px 18px rgba(20,45,75,.07);overflow:auto}}
+table{{width:100%;border-collapse:collapse}}
+thead th{{background:#f7f9fc;color:#4a5a70;font-weight:600;font-size:12px;text-align:left;padding:11px 12px;border-bottom:1px solid #e4eaf2;white-space:nowrap}}
+td{{padding:10px 12px;border-bottom:1px solid #eef2f7;vertical-align:middle}}
+tr:hover td{{background:#fbfcfe}}
+.ovc{{text-align:center;font-weight:600;font-size:12px;border-left:1px solid #eef2f7}}
+.ovc.ok{{color:#0f6b36;background:#e8f6ed}}
+.ovc.nok{{color:#b42318;background:#fdecea}}
+.ovc.warn{{color:#8a5300;background:#fff6e2}}
+.ovc.skip{{color:#8b98aa;background:#f7f8fa}}
+.ovdev{{min-width:150px}}
+.ovv{{text-align:center;font-size:12px}}
+.note{{margin:12px 34px 0;background:#fff6e2;color:#8a5300;border-left:3px solid #e0a300;padding:10px 14px;border-radius:6px;font-size:12px}}
+.toolbar{{display:flex;gap:10px;align-items:center;margin:12px 34px 10px;flex-wrap:wrap}}
+.btn{{border:1px solid #d5dde8;background:#fff;border-radius:7px;padding:6px 14px;cursor:pointer;font-size:12px}}
+.btn.on{{background:#1f3a5f;color:#fff;border-color:#1f3a5f}}
+select,input.search{{border:1px solid #d5dde8;border-radius:7px;padding:7px 10px;font-size:12px;outline:none;background:#fff}}
+input.search{{width:220px}}
+.idx{{color:#98a4b5;width:44px}}.num{{text-align:right;color:#6b7c93}}
+.mono{{font-family:Consolas,"Courier New",monospace;font-size:11.5px}}
+.small{{font-size:11px;color:#7b8798;max-width:230px}}
+.sub{{color:#9aa7b8;font-size:11px;font-weight:400}}
+.ptag{{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;
+ background:#eaf1fe;color:#1d4ed8;font-size:10px;font-weight:600;vertical-align:middle}}
+.ptag.none{{background:#f2f4f7;color:#8a96a8}}
+.item{{font-weight:600;white-space:nowrap}}
+.sum{{max-width:520px}}.detail{{color:#5b6b80;font-size:12px;margin-top:4px;white-space:pre-wrap}}
+.pill{{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;font-size:12px;white-space:nowrap}}
+.pill i{{width:6px;height:6px;border-radius:50%;display:inline-block}}
+details{{margin-top:6px}}summary{{cursor:pointer;color:#1f5f9e;font-size:12px}}
+pre{{background:#0f1c2b;color:#cfe1f2;padding:12px;border-radius:8px;overflow:auto;max-height:340px;font-size:11px;line-height:1.5;margin-top:6px}}
+footer{{color:#8b98aa;font-size:11px;text-align:center;padding:22px 0 26px}}
+@media print{{.toolbar{{display:none}}}}
+</style></head><body>
+<div class="hero">
+  <h1>{APP_NAME} {APP_TAG} · 巡检报告</h1>
+  <div class="meta">巡检时间 {esc(meta.get('time',''))} &nbsp;·&nbsp; 用时 {meta.get('secs',0):.1f} 秒
+   &nbsp;·&nbsp; 设备 {len(envs)} 台 &nbsp;·&nbsp; 规则来源：每日任务及进展.xlsx / 环境静态检测</div>
+</div>
+<div class="chips">
+  <div class="chip"><div class="k">检查项</div><div class="v">{len(records)}</div></div>
+  <div class="chip"><div class="k">正常</div><div class="v" style="color:#0f6b36">{by_status.get('PASS',0)}</div></div>
+  <div class="chip"><div class="k">异常</div><div class="v" style="color:#b42318">{by_status.get('FAIL',0)+by_status.get('ERROR',0)}</div></div>
+  <div class="chip"><div class="k">警告</div><div class="v" style="color:#8a5300">{by_status.get('WARN',0)}</div></div>
+</div>
+<div class="dcards" style="display:none">{''.join(device_cards)}</div>
+
+<div class="sec">巡检总览<small>设备为行，检查项为列；版本类显示版本号，其余 OK / NOK</small></div>
+<div class="wrap"><table id="ov">
+<thead><tr><th>设备</th>{ov_head}<th>结论</th></tr></thead>
+<tbody>{''.join(ov_rows)}</tbody></table></div>
+{note_html}
+
+<div class="sec">检查明细<small>支持按设备、状态、关键字筛选</small></div>
+<div class="toolbar">
+  <select id="dev"><option value="">全部设备</option>{device_options}</select>
+  <button class="btn on" data-f="all">全部</button>
+  <button class="btn" data-f="bad">仅异常</button>
+  <button class="btn" data-f="PASS">仅正常</button>
+  <input class="search" id="q" placeholder="搜索设备 / 检查项 / 结论">
+  <span style="color:#8b98aa;font-size:12px" id="cnt"></span>
+</div>
+<div class="wrap"><table id="t">
+<thead><tr><th>#</th><th>设备</th><th>IP</th><th>平面</th><th>检查项</th><th>状态</th>
+<th>结论 / 详情</th><th>命令</th><th>耗时(s)</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>
+<footer>{APP_NAME} {APP_TAG} · 报告生成于 {esc(meta.get('time',''))}</footer>
+<script>
+const rows=[...document.querySelectorAll('#t tbody tr')];
+const ovrows=[...document.querySelectorAll('#ov tbody tr')];
+const q=document.getElementById('q'), dev=document.getElementById('dev'), cnt=document.getElementById('cnt');
+let filter='all';
+function apply(){{
+  const kw=q.value.trim().toLowerCase(), d=dev.value; let n=0;
+  rows.forEach(tr=>{{
+    const st=tr.dataset.status;
+    let ok=(filter==='all')||(filter==='bad'?['FAIL','ERROR','WARN'].includes(st):st===filter);
+    if(ok&&d) ok=tr.dataset.device===d;
+    if(ok&&kw) ok=tr.innerText.toLowerCase().includes(kw);
+    tr.style.display=ok?'':'none'; if(ok)n++;
+  }});
+  ovrows.forEach(tr=>{{ tr.style.display=(!d||tr.dataset.device===d)?'':'none'; }});
+  cnt.textContent='显示 '+n+' / '+rows.length+' 项';
+}}
+document.querySelectorAll('.btn').forEach(b=>b.onclick=()=>{{
+  document.querySelectorAll('.btn').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); filter=b.dataset.f; apply();}});
+q.oninput=apply; dev.onchange=apply; apply();
+</script></body></html>"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+    return path
+
+

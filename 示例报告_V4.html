@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>环境静态巡检工具 V4 报告 · 2026-10-25 20:30:00</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Microsoft YaHei UI","PingFang SC",Segoe UI,sans-serif;background:#f2f5f9;color:#1a2433;font-size:13px}
+.hero{background:linear-gradient(120deg,#16324f,#1f4d7a);color:#fff;padding:26px 34px 30px}
+.hero h1{font-size:21px;font-weight:600;letter-spacing:.5px}
+.hero .meta{margin-top:8px;font-size:12px;color:#b9cde2}
+.chips{display:flex;gap:14px;margin:-22px 34px 0;flex-wrap:wrap}
+.chip{background:#fff;border-radius:10px;padding:14px 20px;box-shadow:0 4px 14px rgba(20,45,75,.08);min-width:120px}
+.chip .k{font-size:11px;color:#6b7c93;letter-spacing:.5px}
+.chip .v{font-size:22px;font-weight:600;margin-top:4px}
+.sec{margin:22px 34px 8px;font-size:14px;font-weight:600;color:#1f3a5f}
+.sec small{font-weight:400;color:#8b98aa;margin-left:8px;font-size:12px}
+.wrap{margin:0 34px;background:#fff;border-radius:12px;box-shadow:0 4px 18px rgba(20,45,75,.07);overflow:auto}
+table{width:100%;border-collapse:collapse}
+thead th{background:#f7f9fc;color:#4a5a70;font-weight:600;font-size:12px;text-align:left;padding:11px 12px;border-bottom:1px solid #e4eaf2;white-space:nowrap}
+td{padding:10px 12px;border-bottom:1px solid #eef2f7;vertical-align:middle}
+tr:hover td{background:#fbfcfe}
+.ovc{text-align:center;font-weight:600;font-size:12px;border-left:1px solid #eef2f7}
+.ovc.ok{color:#0f6b36;background:#e8f6ed}
+.ovc.nok{color:#b42318;background:#fdecea}
+.ovc.warn{color:#8a5300;background:#fff6e2}
+.ovc.skip{color:#8b98aa;background:#f7f8fa}
+.ovdev{min-width:150px}
+.ovv{text-align:center;font-size:12px}
+.note{margin:12px 34px 0;background:#fff6e2;color:#8a5300;border-left:3px solid #e0a300;padding:10px 14px;border-radius:6px;font-size:12px}
+.toolbar{display:flex;gap:10px;align-items:center;margin:12px 34px 10px;flex-wrap:wrap}
+.btn{border:1px solid #d5dde8;background:#fff;border-radius:7px;padding:6px 14px;cursor:pointer;font-size:12px}
+.btn.on{background:#1f3a5f;color:#fff;border-color:#1f3a5f}
+select,input.search{border:1px solid #d5dde8;border-radius:7px;padding:7px 10px;font-size:12px;outline:none;background:#fff}
+input.search{width:220px}
+.idx{color:#98a4b5;width:44px}.num{text-align:right;color:#6b7c93}
+.mono{font-family:Consolas,"Courier New",monospace;font-size:11.5px}
+.small{font-size:11px;color:#7b8798;max-width:230px}
+.sub{color:#9aa7b8;font-size:11px;font-weight:400}
+.ptag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;
+ background:#eaf1fe;color:#1d4ed8;font-size:10px;font-weight:600;vertical-align:middle}
+.ptag.none{background:#f2f4f7;color:#8a96a8}
+.item{font-weight:600;white-space:nowrap}
+.sum{max-width:520px}.detail{color:#5b6b80;font-size:12px;margin-top:4px;white-space:pre-wrap}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;font-size:12px;white-space:nowrap}
+.pill i{width:6px;height:6px;border-radius:50%;display:inline-block}
+details{margin-top:6px}summary{cursor:pointer;color:#1f5f9e;font-size:12px}
+pre{background:#0f1c2b;color:#cfe1f2;padding:12px;border-radius:8px;overflow:auto;max-height:340px;font-size:11px;line-height:1.5;margin-top:6px}
+footer{color:#8b98aa;font-size:11px;text-align:center;padding:22px 0 26px}
+@media print{.toolbar{display:none}}
+</style></head><body>
+<div class="hero">
+  <h1>环境静态巡检工具 V4 · 巡检报告</h1>
+  <div class="meta">巡检时间 2026-10-25 20:30:00 &nbsp;·&nbsp; 用时 12.4 秒
+   &nbsp;·&nbsp; 设备 4 台 &nbsp;·&nbsp; 规则来源：每日任务及进展.xlsx / 环境静态检测</div>
+</div>
+<div class="chips">
+  <div class="chip"><div class="k">检查项</div><div class="v">33</div></div>
+  <div class="chip"><div class="k">正常</div><div class="v" style="color:#0f6b36">29</div></div>
+  <div class="chip"><div class="k">异常</div><div class="v" style="color:#b42318">3</div></div>
+  <div class="chip"><div class="k">警告</div><div class="v" style="color:#8a5300">1</div></div>
+</div>
+<div class="dcards" style="display:none"><div class='dcard'><div class='dname'>设备1</div><div class='dip'>192.0.2.10 · 198.51.100.10</div><div class='dstat'><b class='good'>全部正常</b><span>正常 8 项</span></div></div><div class='dcard'><div class='dname'>设备2</div><div class='dip'>192.0.2.11 · 198.51.100.11</div><div class='dstat'><b class='bad'>存在 2 项异常</b><span>正常 6 项</span></div></div><div class='dcard'><div class='dname'>设备3</div><div class='dip'>192.0.2.12 · 198.51.100.12</div><div class='dstat'><b class='bad'>存在 1 项异常</b><span>正常 7 项</span></div></div><div class='dcard'><div class='dname'>设备4</div><div class='dip'>192.0.2.13 · 198.51.100.13</div><div class='dstat'><b class='good'>全部正常</b><span>正常 8 项</span></div></div></div>
+
+<div class="sec">巡检总览<small>设备为行，检查项为列；版本类显示版本号，其余 OK / NOK</small></div>
+<div class="wrap"><table id="ov">
+<thead><tr><th>设备</th><th>HDK版本</th><th>NPU告警</th><th>rootinfo</th><th>1213版本</th><th>CRC误码率</th><th>是否有降lane</th><th>是否有端口down</th><th>参数面平台检查</th><th>结论</th></tr></thead>
+<tbody><tr data-device="设备1"><td class="ovdev"><b>设备1</b><span class="ptag">UboE</span><div class="sub">192.0.2.10 / 198.51.100.10</div></td><td class="ovc ok" title="驱动 25.6.rc3.1 / 固件 9.2.0.105">25.6.rc3.1 / 9.2.0.105</td><td class="ovc ok" title="8 张卡的 Health Status 全部为 OK">OK</td><td class="ovc ok" title="两份 rootinfo JSON 完全一致">OK</td><td class="ovc ok" title="三处版本一致">V600R023C10SPC500</td><td class="ovc ok" title="所有端口 inErrors 均不超过阈值 8">OK</td><td class="ovc ok" title="在线端口 running-lane-num 与 real-lane-num 一致">OK</td><td class="ovc ok" title="除基线端口外无 Protocol down 端口">OK</td><td class="ovc ok" title="8 个 NPU 的光模块状态均为 Normal，共 12 项">UboE OK</td><td class="ovv"><span class="good">正常</span></td></tr><tr data-device="设备2"><td class="ovdev"><b>设备2</b><span class="ptag">UboE</span><div class="sub">192.0.2.11 / 198.51.100.11</div></td><td class="ovc ok" title="驱动 25.6.rc3.1 / 固件 9.2.0.105">25.6.rc3.1 / 9.2.0.105</td><td class="ovc ok" title="8 张卡的 Health Status 全部为 OK">OK</td><td class="ovc ok" title="两份 rootinfo JSON 完全一致">OK</td><td class="ovc ok" title="三处版本一致">V600R023C10SPC500</td><td class="ovc nok" title="端口 400GUB1/1/1 inErrors=12，超过阈值 8">NOK</td><td class="ovc ok" title="在线端口 running-lane-num 与 real-lane-num 一致">OK</td><td class="ovc ok" title="除基线端口外无 Protocol down 端口">OK</td><td class="ovc nok" title="NPU5 光模块存在 Abnormal 状态">UboE NOK</td><td class="ovv"><span class="bad">存在异常</span></td></tr><tr data-device="设备3"><td class="ovdev"><b>设备3</b><span class="ptag">1825</span><div class="sub">192.0.2.12 / 198.51.100.12</div></td><td class="ovc ok" title="驱动 25.6.rc3.1 / 固件 9.2.0.105">25.6.rc3.1 / 9.2.0.105</td><td class="ovc ok" title="8 张卡的 Health Status 全部为 OK">OK</td><td class="ovc ok" title="两份 rootinfo JSON 完全一致">OK</td><td class="ovc ok" title="三处版本一致">V600R023C10SPC500</td><td class="ovc ok" title="所有端口 inErrors 均不超过阈值 8">OK</td><td class="ovc nok" title="端口 400GUB1/3/1 出现降 lane">NOK</td><td class="ovc ok" title="除基线端口外无 Protocol down 端口">OK</td><td class="ovc ok" title="16 个 GID 全部为 up">1825 OK</td><td class="ovv"><span class="bad">存在异常</span></td></tr><tr data-device="设备4"><td class="ovdev"><b>设备4</b><span class="ptag">1825</span><div class="sub">192.0.2.13 / 198.51.100.13</div></td><td class="ovc ok" title="驱动 25.6.rc3.1 / 固件 9.2.0.105">25.6.rc3.1 / 9.2.0.105</td><td class="ovc ok" title="8 张卡的 Health Status 全部为 OK">OK</td><td class="ovc ok" title="两份 rootinfo JSON 完全一致">OK</td><td class="ovc ok" title="三处版本一致">V600R023C10SPC500</td><td class="ovc ok" title="所有端口 inErrors 均不超过阈值 8">OK</td><td class="ovc ok" title="在线端口 running-lane-num 与 real-lane-num 一致">OK</td><td class="ovc ok" title="除基线端口外无 Protocol down 端口">OK</td><td class="ovc ok" title="16 个 GID 全部为 up">1825 OK</td><td class="ovv"><span class="good">正常</span></td></tr></tbody></table></div>
+<div class="note">⚠ 设备3与设备4固件版本不一致（设备3 固件 9.2.0.105；设备4 固件 9.2.0.108；建议统一版本后复检）</div>
+
+<div class="sec">检查明细<small>支持按设备、状态、关键字筛选</small></div>
+<div class="toolbar">
+  <select id="dev"><option value="">全部设备</option><option value="设备1">设备1</option><option value="设备2">设备2</option><option value="设备3">设备3</option><option value="设备4">设备4</option></select>
+  <button class="btn on" data-f="all">全部</button>
+  <button class="btn" data-f="bad">仅异常</button>
+  <button class="btn" data-f="PASS">仅正常</button>
+  <input class="search" id="q" placeholder="搜索设备 / 检查项 / 结论">
+  <span style="color:#8b98aa;font-size:12px" id="cnt"></span>
+</div>
+<div class="wrap"><table id="t">
+<thead><tr><th>#</th><th>设备</th><th>IP</th><th>平面</th><th>检查项</th><th>状态</th>
+<th>结论 / 详情</th><th>命令</th><th>耗时(s)</th></tr></thead>
+<tbody>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">1</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>通用信息</td>
+          <td class="item">HDK版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">驱动 25.6.rc3.1 / 固件 9.2.0.105
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>Software Version 25.6.rc3.1
+Firmware Version 9.2.0.105
+</pre></details></td>
+          <td class="mono small">npu-smi info -t board -i 0</td>
+          <td class="num">1.2</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">2</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>通用信息</td>
+          <td class="item">NPU告警</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">8 张卡的 Health Status 全部为 OK
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>NPU0 Health Status: OK
+NPU1 Health Status: OK
+...
+NPU7 Health Status: OK
+</pre></details></td>
+          <td class="mono small">for i in $(seq 0 7); do npu-smi info -t health -i $i; done</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">3</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>通用信息</td>
+          <td class="item">rootinfo</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">两份 rootinfo JSON 完全一致
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>rootinfo diff: identical
+</pre></details></td>
+          <td class="mono small">cat /etc/hccl_rootinfo.json；mindcluster-tools rootinfo --output hccl_rootinfo.json --max_level 2</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">4</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>UBC平面</td>
+          <td class="item">1213版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">三处版本一致
+              <div class="detail"></div></td>
+          <td class="mono small">display startup</td>
+          <td class="num">2.4</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">5</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>UBC平面</td>
+          <td class="item">CRC误码率</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">所有端口 inErrors 均不超过阈值 8
+              <div class="detail"></div></td>
+          <td class="mono small">reset interface counters；display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">6</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有降lane</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">在线端口 running-lane-num 与 real-lane-num 一致
+              <div class="detail"></div></td>
+          <td class="mono small">display interface info</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">7</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有端口down</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">除基线端口外无 Protocol down 端口
+              <div class="detail"></div></td>
+          <td class="mono small">display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备1">
+          <td class="idx">8</td>
+          <td>设备1</td>
+          <td class="mono">192.0.2.10<br><span class="sub">198.51.100.10</span></td>
+          <td>UboE平面</td>
+          <td class="item">Uboe网卡</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">8 个 NPU 的光模块状态均为 Normal，共 12 项
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>Bias Lane 0 | Normal
+Bias Lane 1 | Normal
+...
+</pre></details></td>
+          <td class="mono small">for i in 0 1 2 3 4 5 6 7; do hccn_tool -g -optical -i $i -optical_id 4 | grep &quot;Bias Lane&quot; -A8 | awk -F&#x27;|&#x27; &#x27;{print $10}&#x27;; done</td>
+          <td class="num">6.8</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">9</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>通用信息</td>
+          <td class="item">HDK版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">驱动 25.6.rc3.1 / 固件 9.2.0.105
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>Software Version 25.6.rc3.1
+Firmware Version 9.2.0.105
+</pre></details></td>
+          <td class="mono small">npu-smi info -t board -i 0</td>
+          <td class="num">1.2</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">10</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>通用信息</td>
+          <td class="item">NPU告警</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">8 张卡的 Health Status 全部为 OK
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>NPU0 Health Status: OK
+NPU1 Health Status: OK
+...
+NPU7 Health Status: OK
+</pre></details></td>
+          <td class="mono small">for i in $(seq 0 7); do npu-smi info -t health -i $i; done</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">11</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>通用信息</td>
+          <td class="item">rootinfo</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">两份 rootinfo JSON 完全一致
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>rootinfo diff: identical
+</pre></details></td>
+          <td class="mono small">cat /etc/hccl_rootinfo.json；mindcluster-tools rootinfo --output hccl_rootinfo.json --max_level 2</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">12</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>UBC平面</td>
+          <td class="item">1213版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">三处版本一致
+              <div class="detail"></div></td>
+          <td class="mono small">display startup</td>
+          <td class="num">2.4</td>
+        </tr>
+        <tr data-status="FAIL" data-device="设备2">
+          <td class="idx">13</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>UBC平面</td>
+          <td class="item">CRC误码率</td>
+          <td><span class="pill" style="color:#b42318;background:#fdecea">
+              <i style="background:#d92d20"></i>异常</span></td>
+          <td class="sum">端口 400GUB1/1/1 inErrors=12，超过阈值 8
+              <div class="detail">400GUB1/1/1 inErrors=12；400GUB1/1/2 inErrors=0</div><details><summary>查看原始回显</summary><pre>Interface  InErrors
+400GUB1/1/1  12
+400GUB1/1/2  0
+</pre></details></td>
+          <td class="mono small">reset interface counters；display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">14</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有降lane</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">在线端口 running-lane-num 与 real-lane-num 一致
+              <div class="detail"></div></td>
+          <td class="mono small">display interface info</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备2">
+          <td class="idx">15</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有端口down</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">除基线端口外无 Protocol down 端口
+              <div class="detail"></div></td>
+          <td class="mono small">display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="FAIL" data-device="设备2">
+          <td class="idx">16</td>
+          <td>设备2</td>
+          <td class="mono">192.0.2.11<br><span class="sub">198.51.100.11</span></td>
+          <td>UboE平面</td>
+          <td class="item">Uboe网卡</td>
+          <td><span class="pill" style="color:#b42318;background:#fdecea">
+              <i style="background:#d92d20"></i>异常</span></td>
+          <td class="sum">NPU5 光模块存在 Abnormal 状态
+              <div class="detail">NPU5 TxPower Lane2 状态为 Abnormal</div><details><summary>查看原始回显</summary><pre>Bias Lane 0 | Normal
+Bias Lane 1 | Normal
+...
+</pre></details></td>
+          <td class="mono small">for i in 0 1 2 3 4 5 6 7; do hccn_tool -g -optical -i $i -optical_id 4 | grep &quot;Bias Lane&quot; -A8 | awk -F&#x27;|&#x27; &#x27;{print $10}&#x27;; done</td>
+          <td class="num">6.8</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">17</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>通用信息</td>
+          <td class="item">HDK版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">驱动 25.6.rc3.1 / 固件 9.2.0.105
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>Software Version 25.6.rc3.1
+Firmware Version 9.2.0.105
+</pre></details></td>
+          <td class="mono small">npu-smi info -t board -i 0</td>
+          <td class="num">1.2</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">18</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>通用信息</td>
+          <td class="item">NPU告警</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">8 张卡的 Health Status 全部为 OK
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>NPU0 Health Status: OK
+NPU1 Health Status: OK
+...
+NPU7 Health Status: OK
+</pre></details></td>
+          <td class="mono small">for i in $(seq 0 7); do npu-smi info -t health -i $i; done</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">19</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>通用信息</td>
+          <td class="item">rootinfo</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">两份 rootinfo JSON 完全一致
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>rootinfo diff: identical
+</pre></details></td>
+          <td class="mono small">cat /etc/hccl_rootinfo.json；mindcluster-tools rootinfo --output hccl_rootinfo.json --max_level 2</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">20</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>UBC平面</td>
+          <td class="item">1213版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">三处版本一致
+              <div class="detail"></div></td>
+          <td class="mono small">display startup</td>
+          <td class="num">2.4</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">21</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>UBC平面</td>
+          <td class="item">CRC误码率</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">所有端口 inErrors 均不超过阈值 8
+              <div class="detail"></div></td>
+          <td class="mono small">reset interface counters；display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="FAIL" data-device="设备3">
+          <td class="idx">22</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有降lane</td>
+          <td><span class="pill" style="color:#b42318;background:#fdecea">
+              <i style="background:#d92d20"></i>异常</span></td>
+          <td class="sum">端口 400GUB1/3/1 出现降 lane
+              <div class="detail">running-lane-num=2，real-lane-num=4</div></td>
+          <td class="mono small">display interface info</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">23</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有端口down</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">除基线端口外无 Protocol down 端口
+              <div class="detail"></div></td>
+          <td class="mono small">display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备3">
+          <td class="idx">24</td>
+          <td>设备3</td>
+          <td class="mono">192.0.2.12<br><span class="sub">198.51.100.12</span></td>
+          <td>1825平面</td>
+          <td class="item">1825网卡</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">16 个 GID 全部为 up
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>net_dev: ens0f0 ... ens3f1
+link: up
+</pre></details></td>
+          <td class="mono small">hiroce5 gids</td>
+          <td class="num">1.9</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">25</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>通用信息</td>
+          <td class="item">HDK版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">驱动 25.6.rc3.1 / 固件 9.2.0.105
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>Software Version 25.6.rc3.1
+Firmware Version 9.2.0.105
+</pre></details></td>
+          <td class="mono small">npu-smi info -t board -i 0</td>
+          <td class="num">1.2</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">26</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>通用信息</td>
+          <td class="item">NPU告警</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">8 张卡的 Health Status 全部为 OK
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>NPU0 Health Status: OK
+NPU1 Health Status: OK
+...
+NPU7 Health Status: OK
+</pre></details></td>
+          <td class="mono small">for i in $(seq 0 7); do npu-smi info -t health -i $i; done</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">27</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>通用信息</td>
+          <td class="item">rootinfo</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">两份 rootinfo JSON 完全一致
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>rootinfo diff: identical
+</pre></details></td>
+          <td class="mono small">cat /etc/hccl_rootinfo.json；mindcluster-tools rootinfo --output hccl_rootinfo.json --max_level 2</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">28</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>UBC平面</td>
+          <td class="item">1213版本</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">三处版本一致
+              <div class="detail"></div></td>
+          <td class="mono small">display startup</td>
+          <td class="num">2.4</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">29</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>UBC平面</td>
+          <td class="item">CRC误码率</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">所有端口 inErrors 均不超过阈值 8
+              <div class="detail"></div></td>
+          <td class="mono small">reset interface counters；display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">30</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有降lane</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">在线端口 running-lane-num 与 real-lane-num 一致
+              <div class="detail"></div></td>
+          <td class="mono small">display interface info</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">31</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>UBC平面</td>
+          <td class="item">是否有端口down</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">除基线端口外无 Protocol down 端口
+              <div class="detail"></div></td>
+          <td class="mono small">display interface brief</td>
+          <td class="num">0.6</td>
+        </tr>
+        <tr data-status="PASS" data-device="设备4">
+          <td class="idx">32</td>
+          <td>设备4</td>
+          <td class="mono">192.0.2.13<br><span class="sub">198.51.100.13</span></td>
+          <td>1825平面</td>
+          <td class="item">1825网卡</td>
+          <td><span class="pill" style="color:#0f6b36;background:#e8f6ed">
+              <i style="background:#2e9e5b"></i>正常</span></td>
+          <td class="sum">16 个 GID 全部为 up
+              <div class="detail"></div><details><summary>查看原始回显</summary><pre>net_dev: ens0f0 ... ens3f1
+link: up
+</pre></details></td>
+          <td class="mono small">hiroce5 gids</td>
+          <td class="num">1.9</td>
+        </tr>
+        <tr data-status="WARN" data-device="全部设备">
+          <td class="idx">33</td>
+          <td>全部设备</td>
+          <td class="mono"><br><span class="sub"></span></td>
+          <td>通用信息</td>
+          <td class="item">版本一致性</td>
+          <td><span class="pill" style="color:#8a5300;background:#fff6e2">
+              <i style="background:#e0a300"></i>警告</span></td>
+          <td class="sum">设备3与设备4固件版本不一致
+              <div class="detail">设备3 固件 9.2.0.105；设备4 固件 9.2.0.108；建议统一版本后复检</div></td>
+          <td class="mono small">-</td>
+          <td class="num">0.0</td>
+        </tr></tbody></table></div>
+<footer>环境静态巡检工具 V4 · 报告生成于 2026-10-25 20:30:00</footer>
+<script>
+const rows=[...document.querySelectorAll('#t tbody tr')];
+const ovrows=[...document.querySelectorAll('#ov tbody tr')];
+const q=document.getElementById('q'), dev=document.getElementById('dev'), cnt=document.getElementById('cnt');
+let filter='all';
+function apply(){
+  const kw=q.value.trim().toLowerCase(), d=dev.value; let n=0;
+  rows.forEach(tr=>{
+    const st=tr.dataset.status;
+    let ok=(filter==='all')||(filter==='bad'?['FAIL','ERROR','WARN'].includes(st):st===filter);
+    if(ok&&d) ok=tr.dataset.device===d;
+    if(ok&&kw) ok=tr.innerText.toLowerCase().includes(kw);
+    tr.style.display=ok?'':'none'; if(ok)n++;
+  });
+  ovrows.forEach(tr=>{ tr.style.display=(!d||tr.dataset.device===d)?'':'none'; });
+  cnt.textContent='显示 '+n+' / '+rows.length+' 项';
+}
+document.querySelectorAll('.btn').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.btn').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); filter=b.dataset.f; apply();});
+q.oninput=apply; dev.onchange=apply; apply();
+</script></body></html>
