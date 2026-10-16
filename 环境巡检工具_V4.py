@@ -1445,3 +1445,556 @@ q.oninput=apply; dev.onchange=apply; apply();
     return path
 
 
+# ---------------------------------------------------------------- 配置 / 路径
+def base_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def resource_path(name):
+    return os.path.join(getattr(sys, "_MEIPASS", base_dir()), name)
+
+
+def default_input_path():
+    cands = []
+    for name in ("待巡检环境信息_V4.xlsx", "待巡检环境信息_V3.xlsx",
+                 "待巡检环境信息(1).xlsx", DEFAULT_XLSX_NAME):
+        cands.append(os.path.join(base_dir(), name))
+        cands.append(os.path.join(os.path.dirname(base_dir()), name))
+    cands.append(r"D:\责任田看护\26年重点工作\版本测试\环境巡检工具\待巡检环境信息(1).xlsx")
+    cands.append(r"D:\责任田看护\26年重点工作\版本测试\环境巡检工具\待巡检环境信息.xlsx")
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    return cands[0]
+
+
+def fmt_secs(s):
+    return f"{s:.1f} 秒" if s < 60 else f"{s/60:.1f} 分钟"
+
+
+# ---------------------------------------------------------------- 图形界面
+UI = "Microsoft YaHei UI"
+BG = "#F2F5F9"
+CARD = "#FFFFFF"
+LINE = "#E3E8F1"
+LINE_SOFT = "#F0F3F8"
+INK = "#141B26"
+TEXT_SUB = "#4B5A6E"
+TEXT_MUTED = "#8A96A8"
+BRAND = "#12395F"
+ACCENT = "#2563EB"
+ACCENT_DARK = "#1D4ED8"
+NAVY = BRAND
+MUTED = TEXT_MUTED
+ROW_ALT = "#FAFBFD"
+PILL = {
+    "PASS": ("#E9F8F0", "#067647"),
+    "FAIL": ("#FEECEB", "#B42318"),
+    "ERROR": ("#FEECEB", "#B42318"),
+    "WARN": ("#FFF6E5", "#B54708"),
+    "SKIP": ("#F2F4F7", "#667085"),
+}
+# 总览矩阵：逻辑像素基准宽度 / 弹性权重 / 最小宽度（全部按 DPI 缩放后再用）
+OV_BASE_W = [265, 164, 70, 74, 190, 86, 100, 104, 132, 78]
+OV_WEIGHT = [15, 17, 8, 8, 19, 9, 10, 11, 13, 9]
+OV_MIN_W = [60, 60, 32, 34, 64, 36, 40, 42, 62, 38]
+OV_HEADERS = ["设备", "HDK版本", "NPU告警", "rootinfo", "1213版本",
+              "CRC误码率", "是否有降lane", "是否有端口down", "参数面平台检查", "结论"]
+OV_CENTER = {2, 3, 5, 6, 7, 8, 9}
+OV_BANDS = ((1, 3, "通用信息"), (4, 7, "UBC平面"), (8, 8, "参数面"))
+# 总览“结论”筛选
+OV_RESULT_ALL = "全部"
+OV_RESULT_FILTERS = (OV_RESULT_ALL, "仅异常", "仅正常")
+
+
+def enable_dpi_awareness():
+    """让窗口按物理像素渲染，避免系统位图拉伸导致字体发虚"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        # 2 = PROCESS_PER_MONITOR_DPI_AWARE（Win8.1+），失败再退回系统级
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) != 0:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+class App:
+    def __init__(self, root):
+        import tkinter as tk
+        from tkinter import ttk
+        self.tk, self.ttk = tk, ttk
+        self.root = root
+        self.records = []
+        self.envs = []
+        self.q = queue.Queue()
+        self.running = False
+        self.t_start = 0.0
+        self.input_path = default_input_path()
+        self.current_tab = 0
+        self._log_open = False
+        self._ov_fit_items = []
+        self._ov_cells = {}
+        self._ov_key = None
+        self._ov_pending = []
+        self._render_timer = None
+        self._fit_pending = False
+        self._fit_sig = None
+        self._apply_style()
+        self._build()
+        self.root.bind_all("<MouseWheel>", self._wheel, add="+")
+        self.root.after(80, self._pump)
+
+    # ------------------------------------------------------------ 尺寸换算
+    def P(self, v):
+        """逻辑像素 -> 当前 DPI 下的实际像素"""
+        return max(1, int(round(v * self.sf)))
+
+    def _apply_style(self):
+        tk, ttk = self.tk, self.ttk
+        root = self.root
+
+        try:
+            dpi = float(root.winfo_fpixels("1i"))
+        except Exception:
+            dpi = 96.0
+        if dpi < 72:
+            dpi = 96.0
+        forced = os.environ.get("DSH_UI_SCALE", "").strip()
+        if forced:
+            try:
+                dpi = 96.0 * float(forced)
+            except ValueError:
+                pass
+        self.dpi = dpi
+        self.sf = max(1.0, dpi / 96.0)
+        # 字体按点(pt)给，配合 tk scaling 随 DPI 自动放大，保持清晰
+        root.tk.call("tk", "scaling", dpi / 72.0)
+
+        root.title(f"{APP_NAME} {APP_TAG}")
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        want_w, want_h = self.P(1420), self.P(864)
+        w = max(self.P(940), min(want_w, sw - self.P(40)))
+        h = max(self.P(600), min(want_h, sh - self.P(90)))
+        root.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2)}")
+        root.minsize(min(self.P(1000), sw - self.P(24)),
+                     min(self.P(660), sh - self.P(70)))
+        root.configure(bg=BG)
+        try:
+            ico = resource_path("icon.ico")
+            if os.path.exists(ico):
+                root.iconbitmap(ico)
+        except Exception:
+            pass
+
+        st = ttk.Style(root)
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure(".", font=(UI, 9), background=CARD, foreground=INK)
+        st.configure("Treeview", background=CARD, fieldbackground=CARD, borderwidth=0,
+                     rowheight=self.P(24), font=(UI, 8))
+        st.configure("Treeview.Heading", background="#F7F9FC", foreground=TEXT_SUB,
+                     relief="flat", borderwidth=0, font=(UI, 8, "bold"),
+                     padding=(self.P(8), self.P(5)))
+        st.map("Treeview.Heading", background=[("active", "#EFF3FA")])
+        st.map("Treeview", background=[("selected", "#E9F1FE")],
+               foreground=[("selected", INK)])
+        st.configure("TCombobox", padding=(self.P(7), self.P(3)), borderwidth=1,
+                     relief="flat", fieldbackground="#F5F7FB", background="#F5F7FB",
+                     arrowcolor=TEXT_SUB)
+        st.map("TCombobox", fieldbackground=[("readonly", "#F5F7FB")],
+               selectbackground=[("readonly", "#F5F7FB")],
+               selectforeground=[("readonly", INK)])
+        st.configure("Thin.Horizontal.TProgressbar", troughcolor="#ECF0F6",
+                     background=ACCENT, thickness=self.P(4), borderwidth=0)
+        st.configure("Vertical.TScrollbar", background="#D9E0EB", troughcolor=CARD,
+                     borderwidth=0, arrowsize=self.P(11), relief="flat")
+
+    def _btn(self, parent, text, cmd, kind="ghost", width=0):
+        tk = self.tk
+        palette = {
+            "primary": (ACCENT, "#FFFFFF", ACCENT_DARK),
+            "ghost":   ("#F4F6FB", TEXT_SUB, "#E9EEF7"),
+            "plain":   (CARD, TEXT_SUB, "#F1F5FA"),
+        }
+        bg, fg, hover = palette[kind]
+        b = tk.Button(parent, text=text, command=cmd, relief="flat", bd=0, bg=bg, fg=fg,
+                      activebackground=hover, activeforeground=fg, highlightthickness=0,
+                      cursor="hand2", padx=self.P(12), pady=self.P(5),
+                      font=(UI, 9, "bold" if kind == "primary" else "normal"),
+                      disabledforeground="#AEB8C6")
+        if width:
+            b.configure(width=width)
+
+        def on_enter(_e):
+            if str(b["state"]) != "disabled":
+                b.configure(bg=hover)
+
+        def on_leave(_e):
+            if str(b["state"]) != "disabled":
+                b.configure(bg=bg)
+
+        b.bind("<Enter>", on_enter)
+        b.bind("<Leave>", on_leave)
+        return b
+
+    def _field(self, parent, bg="#F5F7FB"):
+        tk = self.tk
+        return tk.Frame(parent, bg=bg, highlightthickness=1,
+                        highlightbackground="#E7ECF5")
+
+    # ------------------------------------------------------------ 布局
+    def _build(self):
+        self._build_top()
+        self._build_toolbar()
+        self._build_stats()
+        self._build_body()
+        self._build_footer()
+        self._render_overview()
+        # 布局稳定后再对齐一次（DPI 与窗口尺寸都在此之后才确定）
+        for delay in (120, 400):
+            self.root.after(delay, self._fit_overview)
+
+    def _build_top(self):
+        tk = self.tk
+        top = tk.Frame(self.root, bg=CARD)
+        top.pack(fill="x")
+        inner = tk.Frame(top, bg=CARD)
+        inner.pack(fill="x", padx=self.P(20), pady=(self.P(10), self.P(9)))
+
+        brand = tk.Frame(inner, bg=CARD)
+        brand.pack(side="left")
+        d = self.P(30)
+        logo = tk.Canvas(brand, width=d, height=d, bg=CARD, highlightthickness=0)
+        logo.create_oval(1, 1, d - 1, d - 1, fill=BRAND, outline="")
+        logo.create_text(d // 2, d // 2, text="巡", fill="#FFFFFF",
+                         font=(UI, max(9, int(12 * self.sf) - 1), "bold"))
+        logo.pack(side="left")
+
+        titles = tk.Frame(brand, bg=CARD)
+        titles.pack(side="left", padx=self.P(11))
+        line = tk.Frame(titles, bg=CARD)
+        line.pack(anchor="w")
+        tk.Label(line, text=APP_NAME, bg=CARD, fg=INK,
+                 font=(UI, 12, "bold")).pack(side="left")
+        tk.Label(line, text=APP_TAG, bg="#EAF1FE", fg=ACCENT, font=(UI, 7, "bold"),
+                 padx=self.P(6), pady=1).pack(side="left", padx=(self.P(7), 0))
+        tk.Label(titles, text="通用信息 · UBC平面 · 参数面  静态检测", bg=CARD, fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(anchor="w", pady=(self.P(2), 0))
+
+        self.header_right = tk.Label(inner, text="就绪", bg="#F2F5F9", fg=TEXT_SUB,
+                                     font=(UI, 8), padx=self.P(12), pady=self.P(4))
+        self.header_right.pack(side="right")
+
+        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
+
+    def _build_toolbar(self):
+        tk = self.tk
+        bar = tk.Frame(self.root, bg=CARD)
+        bar.pack(fill="x")
+        row = tk.Frame(bar, bg=CARD)
+        row.pack(fill="x", padx=self.P(20), pady=(self.P(11), self.P(11)))
+
+        chip = self._field(row)
+        chip.pack(side="left", fill="x", expand=True)
+        tk.Label(chip, text="环境信息", bg="#F5F7FB", fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(self.P(12), self.P(10)))
+        self.var_path = tk.StringVar(value=self.input_path)
+        entry = tk.Entry(chip, textvariable=self.var_path, relief="flat", bd=0,
+                         bg="#F5F7FB", fg=INK, font=(UI, 9), insertbackground=INK)
+        entry.pack(side="left", fill="x", expand=True, ipady=self.P(6))
+        self._btn(chip, "浏览", self._choose_file, "plain", 4).pack(side="left",
+                                                                    padx=(self.P(2), self.P(4)))
+
+        right = tk.Frame(row, bg=CARD)
+        right.pack(side="left", padx=(self.P(12), 0))
+
+        self.var_reset = tk.BooleanVar(value=True)
+        tk.Checkbutton(right, text="先清零端口计数", variable=self.var_reset,
+                       bg=CARD, fg=TEXT_SUB, activebackground=CARD, activeforeground=INK,
+                       selectcolor=CARD, font=(UI, 8), bd=0, highlightthickness=0,
+                       cursor="hand2").pack(side="left", padx=(0, self.P(10)))
+
+        tk.Label(right, text="并发", bg=CARD, fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(0, self.P(5)))
+        self.var_jobs = tk.StringVar(value=str(DEFAULT_JOBS))
+        self.cmb_jobs = self.ttk.Combobox(right, textvariable=self.var_jobs, width=4,
+                                          state="readonly",
+                                          values=["8", "16", "24", "32", "48", "64", "96"])
+        self.cmb_jobs.pack(side="left", padx=(0, self.P(12)))
+
+        self.btn_xlsx = self._btn(right, "导出 Excel", self._export_xlsx, "ghost", 8)
+        self.btn_xlsx.pack(side="left", padx=(0, self.P(6)))
+        self.btn_html = self._btn(right, "导出 HTML", self._export_html, "ghost", 8)
+        self.btn_html.pack(side="left", padx=(0, self.P(10)))
+
+        self.btn_run = self._btn(right, "开始巡检", self._start, "primary", 8)
+        self.btn_run.pack(side="left")
+
+        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
+
+    def _build_stats(self):
+        tk = self.tk
+        wrap = tk.Frame(self.root, bg=BG)
+        wrap.pack(fill="x", padx=self.P(20), pady=self.P(11))
+        card = tk.Frame(wrap, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        card.pack(fill="x")
+        self.card_vars = {}
+        specs = [("设备", "—", INK), ("检查项", "—", INK), ("正常", "—", "#067647"),
+                 ("异常", "—", "#B42318"), ("警告", "—", "#B54708"), ("用时", "—", ACCENT)]
+        for i, (title, val, color) in enumerate(specs):
+            if i:
+                tk.Frame(card, bg=LINE_SOFT, width=1).pack(side="left", fill="y",
+                                                           pady=self.P(10))
+            cell = tk.Frame(card, bg=CARD)
+            cell.pack(side="left", fill="both", expand=True)
+            v = tk.Label(cell, text=val, bg=CARD, fg=color, font=(UI, 16, "bold"))
+            v.pack(anchor="w", padx=self.P(16), pady=(self.P(6), 0))
+            tk.Label(cell, text=title, bg=CARD, fg=TEXT_MUTED,
+                     font=(UI, 8)).pack(anchor="w", padx=self.P(16), pady=(0, self.P(6)))
+            self.card_vars[title] = v
+
+    def _build_body(self):
+        tk = self.tk
+        body = tk.Frame(self.root, bg=BG)
+        body.pack(fill="both", expand=True, padx=self.P(20), pady=(0, self.P(11)))
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, minsize=self.P(250), weight=0)
+        body.rowconfigure(0, weight=1)
+        self._body = body
+
+        card = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        card.grid(row=0, column=0, sticky="nsew")
+        side = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE,
+                        width=self.P(350))
+        side.grid(row=0, column=1, sticky="nsew", padx=(self.P(12), 0))
+        side.pack_propagate(False)
+        self._side = side
+        body.bind("<Configure>", self._fit_side, add="+")
+
+        # ---- 标签栏（右侧带设备筛选）
+        tabs = tk.Frame(card, bg=CARD)
+        tabs.pack(fill="x", padx=self.P(16), pady=(self.P(9), 0))
+        self.tab_labels = {}
+        for idx, name in enumerate(("巡检总览", "检查明细")):
+            holder = tk.Frame(tabs, bg=CARD)
+            holder.pack(side="left", padx=(0, self.P(24)))
+            lb = tk.Label(holder, text=name, bg=CARD, fg=TEXT_MUTED, font=(UI, 10),
+                          cursor="hand2")
+            lb.pack(pady=(self.P(2), self.P(6)))
+            ul = tk.Frame(holder, bg=CARD, height=self.P(2))
+            ul.pack(fill="x")
+            lb.bind("<Button-1>", lambda e, i=idx: self._show_tab(i))
+            self.tab_labels[idx] = (lb, ul)
+
+        pick = tk.Frame(tabs, bg=CARD)
+        pick.pack(side="right")
+        tk.Label(pick, text="设备", bg=CARD, fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(0, self.P(7)))
+        self.var_device = tk.StringVar(value="全部设备")
+        self.cmb_device = self.ttk.Combobox(pick, textvariable=self.var_device, width=12,
+                                            state="readonly", values=["全部设备"])
+        self.cmb_device.pack(side="left", pady=(0, self.P(5)))
+        self.cmb_device.bind("<<ComboboxSelected>>", lambda e: self._refresh_all())
+
+        tk.Frame(card, bg=LINE_SOFT, height=1).pack(fill="x", padx=self.P(16))
+
+        self.stack = tk.Frame(card, bg=CARD)
+        self.stack.pack(fill="both", expand=True)
+        self.stack.rowconfigure(0, weight=1)
+        self.stack.columnconfigure(0, weight=1)
+        # 两页叠放在同一个格子，用 tkraise 切页：只做层级提升，不重建/不重新映射，
+        # 设备多时切页也不会卡
+        self.tab_overview = tk.Frame(self.stack, bg=CARD)
+        self.tab_detail = tk.Frame(self.stack, bg=CARD)
+        for f in (self.tab_overview, self.tab_detail):
+            f.grid(row=0, column=0, sticky="nsew")
+        self.tab_overview.tkraise()
+        self._paint_tabs()
+
+        self._build_overview_page()
+        self._build_detail_page()
+        self._build_side(side)
+
+    def _fit_side(self, _evt=None):
+        """详情面板宽度随窗口比例收缩，避免挤掉总览表"""
+        try:
+            bw = self._body.winfo_width()
+        except Exception:
+            return
+        if bw <= 1:
+            return
+        want = min(self.P(350), max(self.P(240), int(bw * 0.30)))
+        if getattr(self, "_side_w", None) == want:
+            return
+        self._side_w = want
+        self._side.configure(width=want)
+
+    def _build_overview_page(self):
+        tk, ttk = self.tk, self.ttk
+        info = tk.Frame(self.tab_overview, bg=CARD)
+        info.pack(fill="x", padx=self.P(16), pady=(self.P(10), self.P(7)))
+        tk.Label(info, text="设备为行、检查项为列；版本类展示版本号，其余展示 OK / NOK；"
+                            "参数面按组网类型展示 1825 / UboE 检查结果。点击单元格查看详情，滚轮可上下翻。",
+                 bg=CARD, fg=TEXT_MUTED, font=(UI, 8)).pack(side="left")
+        self.ov_hint = tk.Label(info, text="", bg=CARD, fg="#B54708", font=(UI, 8))
+        self.ov_hint.pack(side="right")
+
+        # 结论筛选：一眼筛出有异常的设备行
+        fbar = tk.Frame(self.tab_overview, bg=CARD)
+        fbar.pack(fill="x", padx=(self.P(15), 0), pady=(0, self.P(6)))
+        tk.Label(fbar, text="结论", bg=CARD, fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(0, self.P(7)))
+        self.var_ov_result = tk.StringVar(value=OV_RESULT_ALL)
+        self.cmb_ov_result = ttk.Combobox(fbar, textvariable=self.var_ov_result, width=7,
+                                          state="readonly", values=list(OV_RESULT_FILTERS))
+        self.cmb_ov_result.pack(side="left")
+        self.cmb_ov_result.bind("<<ComboboxSelected>>", lambda e: self._render_overview())
+        self.ov_count = tk.Label(fbar, text="", bg=CARD, fg=TEXT_MUTED, font=(UI, 8))
+        self.ov_count.pack(side="left", padx=(self.P(14), 0))
+
+        # 固定表头：不随表体滚动（分组行 + 列名行）
+        self._ov_head = tk.Frame(self.tab_overview, bg=CARD)
+        self._ov_head.pack(fill="x", padx=(self.P(15), 0), pady=(0, 0))
+        self._ov_head_tbl = None
+        self._ov_head_fit = []
+
+        wrap = tk.Frame(self.tab_overview, bg=CARD)
+        wrap.pack(fill="both", expand=True, padx=(self.P(15), 0), pady=(0, self.P(8)))
+        self._ov_canvas = tk.Canvas(wrap, bg=CARD, highlightthickness=0, bd=0)
+        ovsb = ttk.Scrollbar(wrap, orient="vertical", command=self._ov_canvas.yview)
+        self._ov_canvas.configure(yscrollcommand=ovsb.set)
+        self._ov_canvas.pack(side="left", fill="both", expand=True)
+        ovsb.pack(side="right", fill="y")
+        self.ov_frame = tk.Frame(self._ov_canvas, bg=CARD)
+        self._ov_win = self._ov_canvas.create_window((0, 0), window=self.ov_frame, anchor="nw")
+        self.ov_frame.bind("<Configure>", self._ov_scrollregion, add="+")
+        self._ov_canvas.bind("<Configure>", self._ov_canvas_resize, add="+")
+
+    def _ov_scrollregion(self, _evt=None):
+        try:
+            self._ov_canvas.configure(scrollregion=self._ov_canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _ov_canvas_resize(self, evt):
+        try:
+            self._ov_canvas.itemconfigure(self._ov_win, width=max(1, evt.width))
+        except Exception:
+            pass
+        self._ov_apply_widths()
+
+    def _ov_col_widths(self):
+        """按可用总宽算出一组固定像素列宽；表头与表体共用，保证上下严格对齐"""
+        try:
+            total = self._ov_canvas.winfo_width()
+        except Exception:
+            total = 0
+        if total <= 1:
+            try:
+                total = self.tab_overview.winfo_width() - self.P(15) - self.P(18)
+            except Exception:
+                total = self.P(1200)
+        total = max(self.P(420), total - 2)  # 减去表格 1px 边框
+        base = [self.P(x) for x in OV_BASE_W]
+        mins = [self.P(x) for x in OV_MIN_W]
+        bsum = float(sum(base)) or 1.0
+        if total <= bsum:
+            widths = [max(mins[i], int(base[i] * total / bsum))
+                      for i in range(len(base))]
+        else:
+            extra = total - bsum
+            wsum = float(sum(OV_WEIGHT)) or 1.0
+            widths = [max(mins[i], int(base[i] + extra * OV_WEIGHT[i] / wsum))
+                      for i in range(len(base))]
+        # 取整余数补到最后一列，表格正好铺满表体宽度（不留白条）
+        widths[-1] = max(mins[-1], widths[-1] + (total - sum(widths)))
+        return widths
+
+    def _ov_apply_widths(self, force=False):
+        """把同一组列宽套到固定表头与可滚动表体上"""
+        widths = self._ov_col_widths()
+        if not force and widths == getattr(self, "_ov_widths", None):
+            return False
+        self._ov_widths = widths
+        for tbl in (getattr(self, "_ov_head_tbl", None), getattr(self, "_tbl", None)):
+            if tbl is None:
+                continue
+            try:
+                if not tbl.winfo_exists():
+                    continue
+                for i, w in enumerate(widths):
+                    tbl.grid_columnconfigure(i, minsize=w, weight=0)
+            except Exception:
+                continue
+        # 列宽一变，换行宽度立刻同步（否则旧 wrap 会把列撑宽，表头与表体错位）
+        self._ov_set_wraps(widths)
+        self._queue_fit()
+        return True
+
+    def _wheel(self, evt):
+        """滚轮：总览页滚动总览表，明细页交给 Treeview 自己处理"""
+        try:
+            w = self.root.winfo_containing(evt.x_root, evt.y_root)
+        except Exception:
+            w = None
+        while w is not None:
+            # 固定表头本身不滚动，但鼠标停在表头上时也让表体跟随滚动
+            if w is getattr(self, "_ov_canvas", None) or w is getattr(self, "_ov_head", None):
+                step = -3 if getattr(evt, "delta", 0) > 0 else 3
+                self._ov_canvas.yview_scroll(step, "units")
+                return "break"
+            try:
+                w = w.master
+            except Exception:
+                break
+        return None
+
+    def _build_detail_page(self):
+        tk, ttk = self.tk, self.ttk
+        bar = tk.Frame(self.tab_detail, bg=CARD)
+        bar.pack(fill="x", padx=self.P(16), pady=(self.P(10), self.P(9)))
+        tk.Label(bar, text="状态", bg=CARD, fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(0, self.P(7)))
+        self.var_filter = tk.StringVar(value="全部")
+        cb = ttk.Combobox(bar, textvariable=self.var_filter, width=8, state="readonly",
+                          values=["全部", "仅异常", "仅正常"])
+        cb.pack(side="left", padx=(0, self.P(14)))
+        cb.bind("<<ComboboxSelected>>", lambda e: self._refresh_detail())
+
+        box = self._field(bar)
+        box.pack(side="left", fill="x", expand=True, padx=(0, self.P(12)))
+        tk.Label(box, text="搜索", bg="#F5F7FB", fg=TEXT_MUTED,
+                 font=(UI, 8)).pack(side="left", padx=(self.P(10), self.P(6)))
+        self.var_search = tk.StringVar()
+        se = tk.Entry(box, textvariable=self.var_search, relief="flat", bd=0, bg="#F5F7FB",
+                      fg=INK, font=(UI, 9), insertbackground=INK)
+        se.pack(side="left", fill="x", expand=True, ipady=self.P(5),
+                padx=(0, self.P(8)))
+        se.bind("<KeyRelease>", lambda e: self._refresh_detail())
+        self.tree_count = tk.Label(bar, text="", bg=CARD, fg=TEXT_MUTED, font=(UI, 8))
+        self.tree_count.pack(side="left")
+
+        tf = tk.Frame(self.tab_detail, bg=CARD)
+        tf.pack(fill="both", expand=True, padx=self.P(16), pady=(0, self.P(12)))
+        cols = ("idx", "device", "plane", "item", "status", "secs", "summary")
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="browse")
+        heads = {"idx": ("#", 42), "device": ("设备", 100), "plane": ("平面", 74),
+                 "item": ("检查项", 120), "status": ("状态", 78), "secs": ("耗时", 52),
+                 "summary": ("结论 / 详情", 420)}
+        for c in cols:
+            text, width = heads[c]
+            self.tree.heading(c, text=text)
+            self.tree.column(c, width=self.P(width), minwidth=self.P(36),
+                             stretch=(c == "summary"),
+                             anchor="center" if c in ("idx", "status", "secs") else "w")
+        vs = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
