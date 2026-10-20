@@ -1998,3 +1998,623 @@ class App:
                              stretch=(c == "summary"),
                              anchor="center" if c in ("idx", "status", "secs") else "w")
         vs = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vs.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        vs.pack(side="right", fill="y")
+        self.tree.tag_configure("PASS", foreground=INK)
+        self.tree.tag_configure("FAIL", foreground="#B42318")
+        self.tree.tag_configure("ERROR", foreground="#B42318")
+        self.tree.tag_configure("WARN", foreground="#B54708")
+        self.tree.tag_configure("SKIP", foreground=TEXT_MUTED)
+        self.tree.tag_configure("odd", background=ROW_ALT)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        # 滚轮一次滚 3 行（默认只滚 1 行，行高较大时几乎看不出在动）
+        try:
+            self.tree.bind_class("Treeview", "<MouseWheel>",
+                                 "%W yview scroll [expr {-%D / 120 * 3}] units")
+        except Exception:
+            pass
+
+    def _build_side(self, side):
+        tk, ttk = self.tk, self.ttk
+        head = tk.Frame(side, bg=CARD)
+        head.pack(fill="x", padx=self.P(16), pady=(self.P(12), self.P(4)))
+        tk.Label(head, text="检查详情", bg=CARD, fg=INK,
+                 font=(UI, 10, "bold")).pack(side="left")
+        self.detail_head = tk.Label(side, text="在左侧选择一条检查项",
+                                    bg=CARD, fg=TEXT_MUTED, font=(UI, 8),
+                                    justify="left", anchor="w",
+                                    wraplength=self.P(310))
+        self.detail_head.pack(fill="x", padx=self.P(16), pady=(0, self.P(9)))
+        tk.Frame(side, bg=LINE_SOFT, height=1).pack(fill="x", padx=self.P(16))
+
+        dtf = tk.Frame(side, bg=CARD)
+        dtf.pack(fill="both", expand=True, padx=self.P(12), pady=(self.P(10), self.P(12)))
+        self.detail = tk.Text(dtf, width=1, height=12, wrap="word", relief="flat", bd=0,
+                              bg="#FBFCFE", fg="#28323F", font=(UI, 9),
+                              padx=self.P(12), pady=self.P(10), spacing1=1, spacing3=3)
+        ds = ttk.Scrollbar(dtf, orient="vertical", command=self.detail.yview)
+        self.detail.configure(yscrollcommand=ds.set, state="disabled")
+        self.detail.pack(side="left", fill="both", expand=True)
+        ds.pack(side="right", fill="y")
+        self.detail.tag_configure("h", font=(UI, 9, "bold"), foreground=BRAND,
+                                  spacing1=self.P(8))
+        self.detail.tag_configure("k", foreground=TEXT_MUTED, font=(UI, 8))
+        self.detail.tag_configure("mono", font=("Consolas", 8), foreground="#3A4A5E")
+        self.detail.tag_configure("warn", foreground="#B54708")
+
+    def _build_footer(self):
+        tk, ttk = self.tk, self.ttk
+        self.log_wrap = tk.Frame(self.root, bg="#0B1220")
+        self.log = tk.Text(self.log_wrap, height=6, relief="flat", bd=0, bg="#0B1220",
+                           fg="#9FB3C8", font=("Consolas", 8), state="disabled",
+                           wrap="none", padx=self.P(14), pady=self.P(8))
+        self.log.pack(fill="both", expand=True)
+
+        foot = tk.Frame(self.root, bg=CARD)
+        foot.pack(fill="x", side="bottom")
+        self._foot = foot
+        tk.Frame(foot, bg=LINE, height=1).pack(fill="x", side="top")
+        self.progress = ttk.Progressbar(foot, style="Thin.Horizontal.TProgressbar",
+                                        mode="determinate", maximum=100)
+        self.progress.pack(fill="x")
+        srow = tk.Frame(foot, bg=CARD)
+        srow.pack(fill="x", padx=self.P(20), pady=self.P(8))
+        self.status = tk.Label(srow, text="准备就绪，点击“开始巡检”读取环境信息并执行检查。",
+                               bg=CARD, fg=TEXT_SUB, font=(UI, 9), anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
+        tk.Label(srow, text=APP_TAG + "." + APP_VERSION.split(".")[-1], bg=CARD, fg="#B7C0CE",
+                 font=(UI, 8)).pack(side="right", padx=(self.P(10), 0))
+        self.btn_log = self._btn(srow, "日志 ▴", self._toggle_log, "plain", 4)
+        self.btn_log.pack(side="right")
+
+    # ------------------------------------------------------------ 标签 / 日志
+    def _paint_tabs(self):
+        for i, (lb, ul) in self.tab_labels.items():
+            on = (i == self.current_tab)
+            lb.configure(fg=INK if on else TEXT_MUTED,
+                         font=(UI, 10, "bold") if on else (UI, 10))
+            ul.configure(bg=ACCENT if on else CARD)
+
+    def _show_tab(self, idx):
+        if idx == self.current_tab:
+            return
+        self.current_tab = idx
+        # 叠放的两页只提升层级，不破坏已有布局与滚动位置
+        (self.tab_overview if idx == 0 else self.tab_detail).tkraise()
+        self._paint_tabs()
+        if idx == 0:
+            self._queue_fit()
+
+    def _toggle_log(self):
+        self._log_open = not self._log_open
+        if self._log_open:
+            self.log_wrap.pack(fill="x", before=self._foot)
+            self.btn_log.configure(text="日志 ▾")
+        else:
+            self.log_wrap.pack_forget()
+            self.btn_log.configure(text="日志 ▴")
+
+    # ------------------------------------------------------------ 总览矩阵
+    def _queue_fit(self, _evt=None):
+        if self._fit_pending:
+            return
+        self._fit_pending = True
+        # 用定时器而不是 idle：避免布局回调把事件循环饿死
+        self.root.after(80, self._fit_overview)
+
+    def _fit_overview(self):
+        """按实际列宽重算换行宽度，保证任意分辨率下都不截断"""
+        self._fit_pending = False
+        if not getattr(self, "_tbl", None) or not self._tbl.winfo_exists():
+            return
+        self._ov_set_wraps(getattr(self, "_ov_widths", None) or self._ov_col_widths(),
+                           refine=True)
+        self._fit_side()
+
+    def _ov_set_wraps(self, widths, refine=False):
+        """表头与表体共用列宽 -> 换行宽度也必须同步，否则内容会把列撑宽"""
+        if not widths:
+            return
+        for col, lbl in list(self._ov_fit_items):
+            if col >= len(widths):
+                continue
+            avail = max(self.P(36), widths[col] - self.P(18))
+            wrap = max(self.P(36), widths[col] - self.P(22))
+            try:
+                if int(float(str(lbl.cget("wraplength")))) != wrap:
+                    lbl.configure(wraplength=wrap)
+                if not refine or lbl.winfo_reqwidth() <= avail:
+                    continue
+                # Tk 断行后的实际宽度可能略大于 wraplength，逐次收缩到刚好放得下
+                for _ in range(6):
+                    wrap = max(self.P(16), wrap - self.P(8))
+                    lbl.configure(wraplength=wrap)
+                    if lbl.winfo_reqwidth() <= avail:
+                        break
+            except Exception:
+                continue
+
+    def _cell(self, row, col, bg, columnspan=1, parent=None):
+        """普通表格的一格：单元格之间留 1px 空隙，露出底色形成网格线"""
+        f = self.tk.Frame(parent if parent is not None else self._tbl, bg=bg)
+        f.grid(row=row, column=col, columnspan=columnspan, sticky="nsew",
+               padx=(0, 1), pady=(0, 1))
+        return f
+
+    def _render_later(self):
+        """设备多时合并刷新：避免每台设备完成都重建整张总览表"""
+        if getattr(self, "_render_timer", None):
+            return
+        self._render_timer = self.root.after(500, self._render_now)
+
+    def _render_now(self):
+        self._render_timer = None
+        self._render_overview()
+
+    # ------------------------------------------------------------ 总览：表头（一次）+ 数据行（增量/分片）
+    @staticmethod
+    def _ov_row_bad(cells):
+        """该设备行是否存在异常（与“结论”列口径一致：任一检查 FAIL/ERROR）"""
+        return any(st in ("FAIL", "ERROR") for _t, st, _r in cells)
+
+    def _ov_rows_data(self):
+        dev = self.var_device.get()
+        want = self.var_ov_result.get()
+        rows = []
+        total = bad_total = 0
+        for env, cells in overview_rows(self.envs, self.records):
+            if dev not in ("", "全部设备", env.name):
+                continue
+            total += 1
+            bad = self._ov_row_bad(cells)
+            if bad:
+                bad_total += 1
+            if want == "仅异常" and not bad:
+                continue
+            if want == "仅正常" and bad:
+                continue
+            rows.append((env, cells))
+        self._ov_stats = (total, bad_total, len(rows))
+        return rows
+
+    def _update_ov_count(self):
+        total, bad, shown = getattr(self, "_ov_stats", (0, 0, 0))
+        txt = f"设备 {total} 台 · 结论异常 {bad} 台 · 显示 {shown} 台"
+        try:
+            if str(self.ov_count.cget("text")) != txt:
+                self.ov_count.configure(text=txt,
+                                        fg=("#B42318" if bad else TEXT_MUTED))
+        except Exception:
+            pass
+
+    def _render_overview(self):
+        tk = self.tk
+        if getattr(self, "_render_timer", None):
+            try:
+                self.root.after_cancel(self._render_timer)
+            except Exception:
+                pass
+            self._render_timer = None
+
+        if not self.envs:
+            for w in self.ov_frame.winfo_children():
+                w.destroy()
+            self._tbl = None
+            self._ov_cells = {}
+            self._ov_fit_items = []
+            self._ov_key = None
+            box = tk.Frame(self.ov_frame, bg=CARD)
+            box.pack(pady=(self.P(56), self.P(60)))
+            tk.Label(box, text="◎", bg=CARD, fg="#CBD5E4",
+                     font=(UI, 24)).pack()
+            tk.Label(box, text="尚无巡检结果", bg=CARD, fg=INK,
+                     font=(UI, 11, "bold")).pack(pady=(self.P(6), self.P(2)))
+            tk.Label(box, text="确认环境信息后，点击右上角“开始巡检”", bg=CARD,
+                     fg=TEXT_MUTED, font=(UI, 9)).pack()
+            self.ov_hint.configure(text="")
+            self.ov_count.configure(text="")
+            return
+
+        rows = self._ov_rows_data()
+        self._update_ov_count()
+        key = (self.var_ov_result.get(),) + tuple(e.name for e, _c in rows)
+        if key == getattr(self, "_ov_key", None) and getattr(self, "_tbl", None) is not None:
+            # 结构没变：只刷新文字与颜色（巡检过程中每次刷新都很便宜）
+            self._ov_update(rows)
+            self._update_ov_hint()
+            self._queue_fit()
+            return
+
+        # 结构变了：重建（分片进行，界面不冻结）
+        self._ov_key = key
+        for w in self.ov_frame.winfo_children():
+            w.destroy()
+        if getattr(self, "_ov_head_tbl", None) is None or not self._ov_head_tbl.winfo_exists():
+            self._ov_build_header()
+        self._ov_fit_items = list(self._ov_head_fit)
+        self._ov_cells = {}
+        self._ov_pending = list(rows)
+        self._ov_row_idx = 0
+
+        self._tbl = tk.Frame(self.ov_frame, bg="#DCE1EA", highlightthickness=1,
+                             highlightbackground="#DCE1EA")
+        self._tbl.pack(anchor="nw")
+        self._ov_apply_widths(force=True)
+
+        if not rows:
+            f = self._cell(0, 0, "#FFFFFF", columnspan=len(OV_HEADERS))
+            tk.Label(f, text="当前筛选条件下没有设备行。", bg="#FFFFFF", fg=TEXT_MUTED,
+                     font=(UI, 9)).pack(pady=self.P(24))
+            self._ov_pending = []
+        self._update_ov_hint()
+        self._ov_pump()
+
+    def _ov_build_header(self):
+        """固定表头：第 0 行平面分组 + 第 1 行列标题，放在滚动区之外"""
+        tk = self.tk
+        HC = "#F3F5F9"
+        for w in self._ov_head.winfo_children():
+            w.destroy()
+        tbl = tk.Frame(self._ov_head, bg="#DCE1EA", highlightthickness=1,
+                       highlightbackground="#DCE1EA")
+        tbl.pack(anchor="nw")
+        self._ov_head_tbl = tbl
+        self._ov_head_fit = []
+        for c0, c1, name in OV_BANDS:
+            f = self._cell(0, c0, HC, columnspan=c1 - c0 + 1, parent=tbl)
+            tk.Label(f, text=name, bg=HC, fg=TEXT_SUB, font=(UI, 8)).pack(pady=self.P(4))
+        for c in (0, len(OV_HEADERS) - 1):
+            self._cell(0, c, HC, parent=tbl)
+        for i, text in enumerate(OV_HEADERS):
+            f = self._cell(1, i, HC, parent=tbl)
+            lbl = tk.Label(f, text=text, bg=HC, fg=TEXT_SUB, font=(UI, 8, "bold"),
+                           anchor=("center" if i in OV_CENTER else "w"),
+                           justify=("center" if i in OV_CENTER else "left"),
+                           wraplength=self.P(OV_BASE_W[i] - 20))
+            lbl.pack(fill="both", expand=True, padx=self.P(8), pady=self.P(6))
+            self._ov_head_fit.append((i, lbl))
+
+    def _ov_pump(self):
+        """分片建行：每片约 40ms，设备多时界面依然可点可切页"""
+        t0 = time.time()
+        while self._ov_pending and (time.time() - t0) < 0.04:
+            env, cells = self._ov_pending.pop(0)
+            self._ov_add_row(self._ov_row_idx, env, cells)
+            self._ov_row_idx += 1
+        if self._ov_pending:
+            self.root.after(1, self._ov_pump)
+        else:
+            self._ov_scrollregion()
+            self._queue_fit()
+
+    def _ov_add_row(self, r, env, cells):
+        tk = self.tk
+        BODY = "#FFFFFF"
+        dev = tk.Frame(self._cell(r, 0, BODY), bg=BODY)
+        dev.pack(fill="both", expand=True, padx=self.P(8), pady=self.P(4))
+        w0 = getattr(self, "_ov_widths", None) or self._ov_col_widths()
+        wrap0 = max(self.P(40), w0[0] - self.P(22))
+        dname = tk.Label(dev, text=env.name, bg=BODY, fg=INK, font=(UI, 9, "bold"),
+                         anchor="w", justify="left", wraplength=wrap0)
+        dname.pack(anchor="w")
+        dsub = tk.Label(dev, text=f"OS {env.os_ip} · 1213 {env.sw_ip}", bg=BODY,
+                        fg=TEXT_MUTED, font=(UI, 7), anchor="w", justify="left",
+                        wraplength=wrap0)
+        dsub.pack(anchor="w", pady=(1, 0))
+        self._ov_fit_items.append((0, dname))
+        self._ov_fit_items.append((0, dsub))
+
+        refs = []
+        for cidx, (text, st, rec) in enumerate(cells, start=1):
+            typ = OVERVIEW_COLUMNS[cidx - 1][2]
+            f = self._cell(r, cidx, BODY)
+            if typ == "version":
+                wrapc = max(self.P(40), w0[cidx] - self.P(22))
+                lbl = tk.Label(f, text=text, bg=BODY, fg=INK, font=(UI, 8),
+                               anchor="w", justify="left",
+                               wraplength=wrapc,
+                               cursor="hand2")
+                lbl.pack(fill="both", expand=True, padx=self.P(8), pady=self.P(5))
+                self._ov_fit_items.append((cidx, lbl))
+            else:
+                lbl = tk.Label(f, text=text, bg=BODY,
+                               fg=PILL.get(st, PILL["SKIP"])[1],
+                               font=(UI, 8, "bold"), cursor="hand2")
+                lbl.pack(expand=True)
+            if rec is not None:
+                lbl.bind("<Button-1>", lambda e, rr=rec: self.show_record(rr))
+                f.bind("<Button-1>", lambda e, rr=rec: self.show_record(rr))
+            refs.append((typ, lbl, f, rec))
+
+        vcell = self._cell(r, len(OVERVIEW_COLUMNS) + 1, BODY)
+        vlab = tk.Label(vcell, text="", bg=BODY, font=(UI, 8, "bold"))
+        vlab.pack(expand=True)
+        self._ov_cells[env.name] = (refs, vlab)
+        self._ov_update_row(env, cells)
+
+    def _ov_update_row(self, env, cells):
+        item = self._ov_cells.get(env.name)
+        if not item:
+            return
+        refs, vlab = item
+        fails = 0
+        for i, (text, st, rec) in enumerate(cells):
+            if i >= len(refs):
+                break
+            typ, lbl, frame, old = refs[i]
+            if str(lbl.cget("text")) != text:
+                lbl.configure(text=text)
+            fg = INK if typ == "version" else PILL.get(st, PILL["SKIP"])[1]
+            if str(lbl.cget("fg")) != fg:
+                lbl.configure(fg=fg)
+            if rec is not None and rec is not old:
+                lbl.bind("<Button-1>", lambda e, rr=rec: self.show_record(rr))
+                frame.bind("<Button-1>", lambda e, rr=rec: self.show_record(rr))
+            refs[i] = (typ, lbl, frame, rec)
+            if st in ("FAIL", "ERROR"):
+                fails += 1
+        vtxt = "存在异常" if fails else "正常"
+        vfg = "#B42318" if fails else "#067647"
+        if str(vlab.cget("text")) != vtxt:
+            vlab.configure(text=vtxt)
+        if str(vlab.cget("fg")) != vfg:
+            vlab.configure(fg=vfg)
+
+    def _ov_update(self, rows):
+        for env, cells in rows:
+            self._ov_update_row(env, cells)
+
+    def _update_ov_hint(self):
+        notes = [x for x in self.records if x.item == "版本一致性"]
+        self.ov_hint.configure(text=("⚠ " + notes[0].summary) if notes else "")
+
+
+    # ------------------------------------------------------------ 逻辑
+    def _choose_file(self):
+        from tkinter import filedialog
+        p = filedialog.askopenfilename(title="选择待巡检环境信息",
+                                       filetypes=[("Excel 文件", "*.xlsx *.xlsm"),
+                                                  ("所有文件", "*.*")])
+        if p:
+            self.var_path.set(p)
+
+    def _log(self, msg):
+        self.log.configure(state="normal")
+        self.log.insert("end", msg.rstrip() + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _start(self):
+        if self.running:
+            return
+        path = self.var_path.get().strip().strip('"')
+        if not os.path.exists(path):
+            from tkinter import messagebox
+            messagebox.showwarning("找不到环境信息文件",
+                                   f"文件不存在：\n{path}\n\n请点击“浏览”选择。")
+            return
+        try:
+            envs = read_env_xlsx(path)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("读取失败", f"解析环境信息失败：\n{e}")
+            return
+        self.envs = envs
+        self.records = []
+        self.cmb_device.configure(values=["全部设备"] + [e.name for e in envs])
+        self.var_device.set("全部设备")
+        self.var_ov_result.set(OV_RESULT_ALL)
+        self._refresh_all()
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.configure(state="disabled")
+        self.detail_head.configure(text="巡检进行中…")
+        self.running = True
+        self.t_start = time.time()
+        self.btn_run.configure(state="disabled", text="巡检中…", bg="#9DB0C6")
+        self.btn_xlsx.configure(state="disabled")
+        self.btn_html.configure(state="disabled")
+        self.progress.configure(value=0)
+        self.status.configure(text=f"已读取 {len(envs)} 台设备，开始巡检…")
+        self.header_right.configure(text="巡检中", bg="#EAF1FE", fg=ACCENT)
+        self.ov_hint.configure(text="巡检进行中…")
+        opts = Options(reset_counters=self.var_reset.get(),
+                       jobs=int(self.var_jobs.get() or DEFAULT_JOBS))
+        threading.Thread(target=self._worker, args=(envs, opts), daemon=True).start()
+
+    def _worker(self, envs, opts):
+        def cb(kind, data=None):
+            self.q.put((kind, data))
+        try:
+            run_inspection(envs, opts, cb)
+        except Exception as e:
+            cb("log", f"巡检异常：{short_err(e)}\n{traceback.format_exc()}")
+            cb("done", ([], time.time() - self.t_start))
+
+    def _pump(self):
+        try:
+            while True:
+                kind, data = self.q.get_nowait()
+                if kind == "record":
+                    self.records.append(data)
+                    if self._visible(data):
+                        self._add_row(data)
+                elif kind == "log":
+                    self._log(str(data))
+                elif kind == "env_start":
+                    self._log(f"→ 开始巡检 {data.name}")
+                elif kind == "env_done":
+                    env, recs, secs = data
+                    self._log(f"✓ {env.name} 完成，{len(recs)} 项，用时 {secs:.1f}s")
+                    self._render_later()
+                elif kind == "done":
+                    self._finish(data)
+        except queue.Empty:
+            pass
+        self.root.after(120, self._pump)
+
+    def _finish(self, data):
+        recs, secs = data
+        if recs:
+            self.records = recs
+        self.running = False
+        self._refresh_all()
+        self.btn_run.configure(state="normal", text="开始巡检", bg=ACCENT)
+        self.progress.configure(value=100)
+        p = sum(1 for r in self.records if r.status == "PASS")
+        f = sum(1 for r in self.records if r.status in ("FAIL", "ERROR"))
+        w = sum(1 for r in self.records if r.status == "WARN")
+        self.card_vars["设备"].configure(text=str(len(self.envs)))
+        self.card_vars["检查项"].configure(text=str(len(self.records)))
+        self.card_vars["正常"].configure(text=str(p))
+        self.card_vars["异常"].configure(text=str(f))
+        self.card_vars["警告"].configure(text=str(w))
+        self.card_vars["用时"].configure(text=f"{secs:.0f}s")
+        verdict = "存在异常" if f else ("存在告警，请关注" if w else "全部正常")
+        self.status.configure(
+            text=f"巡检完成：{len(self.records)} 项，正常 {p}，异常 {f}，警告 {w}，"
+                 f"用时 {secs:.1f} 秒。{verdict}，可导出报告。")
+        self.header_right.configure(text="完成", bg="#E9F8F0", fg="#067647")
+        for b in (self.btn_xlsx, self.btn_html):
+            b.configure(state="normal")
+        self._log(f"完成：{len(self.records)} 项，用时 {secs:.1f}s")
+
+    def _device_ok(self, rec):
+        d = self.var_device.get()
+        return not d or d == "全部设备" or rec.device == d
+
+    def _visible(self, r):
+        if not self._device_ok(r):
+            return False
+        f = self.var_filter.get()
+        if f == "仅异常" and r.status not in ("FAIL", "ERROR", "WARN"):
+            return False
+        if f == "仅正常" and r.status != "PASS":
+            return False
+        kw = self.var_search.get().strip().lower()
+        if kw and kw not in f"{r.device} {r.plane} {r.item} {r.summary} {r.detail}".lower():
+            return False
+        return True
+
+    def _add_row(self, r):
+        """巡检过程中增量插一行：不再整表重建，几百条记录也流畅"""
+        idx = len(self.records) - 1
+        n = len(self.tree.get_children())
+        m = STATUS_META.get(r.status, STATUS_META["SKIP"])
+        dot = {"PASS": "✓", "FAIL": "✕", "ERROR": "✕", "WARN": "!", "SKIP": "–"}.get(r.status, "·")
+        tags = (r.status,) if n % 2 == 0 else (r.status, "odd")
+        try:
+            self.tree.insert("", "end", iid=str(idx), tags=tags,
+                             values=(n + 1, r.device, r.plane, r.item,
+                                     f"{dot} {m['label']}", f"{r.secs:.1f}",
+                                     (r.summary or "").replace("\n", " ")))
+        except Exception:
+            self._refresh_detail()
+            return
+        self.tree_count.configure(text=f"显示 {n + 1} / {len(self.records)} 项")
+
+    def _refresh_all(self):
+        self._render_overview()
+        self._refresh_detail()
+
+    def _refresh_detail(self):
+        self.tree.delete(*self.tree.get_children())
+        n = 0
+        for i, r in enumerate(self.records):
+            if not self._visible(r):
+                continue
+            m = STATUS_META.get(r.status, STATUS_META["SKIP"])
+            dot = {"PASS": "✓", "FAIL": "✕", "ERROR": "✕", "WARN": "!",
+                   "SKIP": "–"}.get(r.status, "·")
+            tags = (r.status,)
+            if n % 2:
+                tags = (r.status, "odd")
+            self.tree.insert("", "end", iid=str(i), tags=tags,
+                             values=(n + 1, r.device, r.plane, r.item, f"{dot} {m['label']}",
+                                     f"{r.secs:.1f}",
+                                     (r.summary or "").replace("\n", " ")))
+            n += 1
+        self.tree_count.configure(text=f"显示 {n} / {len(self.records)} 项")
+
+    def _on_select(self, _evt):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        try:
+            r = self.records[int(sel[0])]
+        except (ValueError, IndexError):
+            return
+        self.show_record(r)
+
+    def show_record(self, r):
+        m = STATUS_META.get(r.status, STATUS_META["SKIP"])
+        self.detail_head.configure(text=f"{r.device} · {r.plane} · {r.item}    "
+                                        f"{m['label']}    {r.secs:.1f}s")
+        t = self.detail
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.insert("end", "设备    ", "k"); t.insert("end", f"{r.device}\n")
+        t.insert("end", "地址    ", "k")
+        t.insert("end", f"OS {r.os_ip}    /    1213 {r.sw_ip}\n")
+        t.insert("end", "结论    ", "k")
+        t.insert("end", f"{r.summary}\n",
+                 "warn" if r.status in ("FAIL", "ERROR", "WARN") else "")
+        t.insert("end", "判定规则\n", "h")
+        t.insert("end", f"{r.rule_desc()}\n")
+        t.insert("end", "执行命令\n", "h")
+        t.insert("end", f"{r.cmd}\n", "mono")
+        if r.detail:
+            t.insert("end", "详细信息\n", "h")
+            t.insert("end", f"{r.detail}\n")
+        if r.raw:
+            t.insert("end", "原始回显\n", "h")
+            t.insert("end", (r.raw[:12000] + ("\n…（已截断）" if len(r.raw) > 12000 else "")),
+                     "mono")
+        t.configure(state="disabled")
+
+    # ------------------------------------------------------------ 导出
+    def _meta(self):
+        st = {}
+        for r in self.records:
+            st[r.status] = st.get(r.status, 0) + 1
+        return {"input": self.var_path.get(),
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "secs": time.time() - self.t_start if self.t_start else 0.0,
+                "pass": st.get("PASS", 0), "fail": st.get("FAIL", 0) + st.get("ERROR", 0)}
+
+    def _export_xlsx(self):
+        self._export("xlsx")
+
+    def _export_html(self):
+        self._export("html")
+
+    def _export(self, kind):
+        from tkinter import filedialog, messagebox
+        if not self.records:
+            messagebox.showinfo("暂无结果", "请先执行巡检。")
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ext = "xlsx" if kind == "xlsx" else "html"
+        default = os.path.join(os.path.dirname(self.var_path.get() or base_dir()),
+                               f"环境巡检报告_{APP_TAG}_{stamp}.{ext}")
+        path = filedialog.asksaveasfilename(
+            title="导出报告", defaultextension=f".{ext}",
+            initialfile=os.path.basename(default),
+            initialdir=os.path.dirname(default),
+            filetypes=[("Excel 工作簿", "*.xlsx")] if kind == "xlsx" else [("HTML 报告", "*.html")])
+        if not path:
+            return
+        try:
+            meta = self._meta()
+            if kind == "xlsx":
+                export_xlsx(path, self.envs, self.records, meta)
+            else:
+                export_html(path, self.envs, self.records, meta)
+            self._log(f"已导出：{path}")
+            if messagebox.askyesno("导出成功", f"报告已保存：\n{path}\n\n是否立即打开？"):
+                os.startfile(path)
+        except Exception as e:
+            messagebox.showerror("导出失败", f"{e}\n\n{traceback.format_exc()[:800]}")
+
+
