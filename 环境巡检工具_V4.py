@@ -2618,3 +2618,110 @@ class App:
             messagebox.showerror("导出失败", f"{e}\n\n{traceback.format_exc()[:800]}")
 
 
+# ---------------------------------------------------------------- 命令行
+def cli(path, outdir, reset, jobs=DEFAULT_JOBS, quiet=False):
+    os.makedirs(outdir, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path = os.path.join(outdir, f"巡检日志_{APP_TAG}_{stamp}.log")
+    logf = open(log_path, "w", encoding="utf-8")
+
+    def say(*args):
+        line = " ".join(str(a) for a in args)
+        try:
+            print(line)
+        except Exception:
+            pass
+        logf.write(line + "\n")
+        logf.flush()
+
+    envs = read_env_xlsx(path)
+    say(f"读取到 {len(envs)} 台设备：")
+    for e in envs:
+        say(f"  - {e.name}: OS {e.os_ip}（{e.os_user}） / 1213 {e.sw_ip}（{e.sw_user}）"
+            f" / 参数面 {e.plane_title() or '未配置'}")
+
+    done_n = [0]
+
+    def cb(kind, data=None):
+        if quiet:
+            return
+        if kind == "log":
+            say("   ", data)
+        elif kind == "env_done":
+            env, recs, secs = data
+            done_n[0] += 1
+            bad = sum(1 for r in recs if r.status in ("FAIL", "ERROR"))
+            say(f"  [{done_n[0]}/{len(envs)}] {env.name} 完成 {len(recs)} 项"
+                f"（异常 {bad}），{secs:.1f}s")
+
+    opts = Options(reset_counters=reset, jobs=jobs)
+    t0 = time.time()
+    recs = run_inspection(envs, opts, cb)
+    secs = time.time() - t0
+
+    say("")
+    say(f"{'设备':<8}{'平面':<10}{'检查项':<14}{'状态':<8}结论")
+    for r in recs:
+        say(f"{r.device:<8}{r.plane:<10}{r.item:<14}{STATUS_META[r.status]['label']:<8}{r.summary}")
+
+    p = sum(1 for r in recs if r.status == "PASS")
+    f = sum(1 for r in recs if r.status in ("FAIL", "ERROR"))
+    w = sum(1 for r in recs if r.status == "WARN")
+    s = sum(1 for r in recs if r.status == "SKIP")
+    say(f"\n合计 {len(recs)} 项：正常 {p}，异常 {f}，警告 {w}，未检查 {s}，用时 {secs:.1f}s")
+
+    meta = {"input": path, "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "secs": secs, "pass": p, "fail": f}
+    xp = export_xlsx(os.path.join(outdir, f"环境巡检报告_{APP_TAG}_{stamp}.xlsx"), envs, recs, meta)
+    hp = export_html(os.path.join(outdir, f"环境巡检报告_{APP_TAG}_{stamp}.html"), envs, recs, meta)
+    say("Excel:", xp)
+    say("HTML :", hp)
+    say("LOG  :", log_path)
+    logf.close()
+    return 1 if f else 0
+
+
+def main():
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    ap = argparse.ArgumentParser(description=APP_NAME)
+    ap.add_argument("--cli", action="store_true", help="命令行模式")
+    ap.add_argument("--input", default="", help="待巡检环境信息.xlsx")
+    ap.add_argument("--outdir", default="", help="报告输出目录")
+    ap.add_argument("--no-reset", action="store_true", help="不执行 reset interface counters")
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help="并发巡检任务数")
+    ap.add_argument("--autorun", action="store_true", help="启动后自动开始巡检")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    if args.cli:
+        path = args.input or default_input_path()
+        outdir = args.outdir or os.path.join(base_dir(), "巡检报告")
+        sys.exit(cli(path, outdir, not args.no_reset, args.jobs, args.quiet))
+
+    enable_dpi_awareness()
+    import tkinter as tk
+    root = tk.Tk()
+    app = App(root)
+    if args.input:
+        app.var_path.set(args.input)
+        app.input_path = args.input
+    if args.autorun:
+        root.after(400, app._start)
+    root.mainloop()
+    # Tk 在解释器退出阶段偶发 Tcl 通道告警，直接退出更干净
+    try:
+        os._exit(0)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+
+
